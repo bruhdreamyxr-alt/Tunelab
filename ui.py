@@ -540,6 +540,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._unfocused_done: int = 0
         self._queue_refresh_pending: bool = False
         self._history_view_sig: Any = None
+        self._history_total = 0
         # Last URL/mode started, so a failed download's dialog can offer
         # "Try again" without the user re-pasting the link.
         self._last_dl_url: str = ""
@@ -652,12 +653,51 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             expand=True,
         )
 
-        self.tab_downloader = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        self.tab_downloads = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        downloads_nav = ctk.CTkFrame(self.tab_downloads, fg_color="transparent")
+        downloads_nav.pack(fill="x", padx=UITheme.PAD_X, pady=(12, 8))
+        self._downloads_sections = {
+            "Download": "downloader",
+            "Queue": "queue",
+            "History": "history",
+        }
+        self.downloads_section_var = ctk.StringVar(value="Download")
+        self.downloads_section_tabs = ctk.CTkSegmentedButton(
+            downloads_nav,
+            values=list(self._downloads_sections),
+            variable=self.downloads_section_var,
+            command=lambda section: self.show_frame(
+                self._downloads_sections[section]),
+            height=UITheme.H_CTRL,
+        )
+        self.downloads_section_tabs.pack(side="left")
+        setattr(self.downloads_section_tabs, "_theme_roles",
+                {"selected_color": "accent",
+                 "selected_hover_color": "accent_hover",
+                 "unselected_color": "sidebar",
+                 "unselected_hover_color": "hover",
+                 "text_color": "text", "fg_color": "surface"})
+        self.downloads_summary_lbl = ctk.CTkLabel(
+            downloads_nav, text="Ready for a new download",
+            font=UITheme.F(11), anchor="e",
+            text_color=self._palette.get("sub", "#95a5a6"),
+        )
+        self.downloads_summary_lbl.pack(side="right", padx=(8, 0))
+        setattr(self.downloads_summary_lbl, "_theme_roles",
+                {"text_color": "sub"})
+        self.downloads_viewport = ctk.CTkFrame(
+            self.tab_downloads, fg_color="transparent")
+        self.downloads_viewport.pack(fill="both", expand=True)
+
+        self.tab_downloader = ctk.CTkFrame(
+            self.downloads_viewport, fg_color="transparent")
         self.tab_studio = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_customization = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_performance = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        self.tab_queue = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        self.tab_history = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        self.tab_queue = ctk.CTkFrame(
+            self.downloads_viewport, fg_color="transparent")
+        self.tab_history = ctk.CTkFrame(
+            self.downloads_viewport, fg_color="transparent")
         self.tab_updates = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_aep = ctk.CTkFrame(self.content_frame, fg_color="transparent")
 
@@ -685,9 +725,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # hairline edge as the dialogs. They are stacked in one hole and
         # raised on switch, so they all need the identical shape or a switch
         # would flash a differently edged panel.
-        for _page in (self.tab_downloader, self.tab_studio, self.tab_aep,
+        for _page in (self.tab_downloads, self.tab_studio, self.tab_aep,
                       self.tab_customization, self.tab_performance,
-                      self.tab_queue, self.tab_history, self.tab_updates):
+                      self.tab_updates):
             _page.configure(
                 fg_color=self._palette.get('surface', UITheme.SURFACE_BG),
                 corner_radius=UITheme.RADIUS_CARD,
@@ -696,6 +736,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             )
             setattr(_page, "_theme_roles",
                     {"fg_color": "surface", "border_color": "hover"})
+        for _view in (self.tab_downloader, self.tab_queue, self.tab_history):
+            _view.configure(fg_color="transparent", corner_radius=0,
+                            border_width=0)
 
         # --- Download queue manager (lazy import to avoid circular deps) ---
         self._queue_manager = None
@@ -778,7 +821,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.bind('<Control-v>', self._paste_url_anywhere)
         self.bind('<Control-V>', self._paste_url_anywhere)
 
-        # Quick nav: Ctrl+1..8 jump straight to a page.
+        # Quick nav keeps the three Downloads sections directly reachable.
         for _n, _page in enumerate(
             ("downloader", "queue", "history", "studio", "aep", "settings",
              "performance", "updates"),
@@ -867,9 +910,21 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
     # --- TAB 1 DESIGN ---
     def build_downloader_view(self):
-        # Page title lives in the header only (title_lbl) — no in-page H1.
+        # The shell title is shared by all three Downloads views; this
+        # contextual heading tells the user what to do in the New view.
 
         pal = getattr(self, "_palette", {}) or {}
+        intro = ctk.CTkFrame(self.tab_downloader, fg_color="transparent")
+        intro.pack(fill="x", padx=UITheme.PAD_X, pady=(10, 4))
+        ctk.CTkLabel(
+            intro, text="Download music or video",
+            font=UITheme.F(18, "bold"), anchor="w",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            intro, text="Paste a link or search for a track to get started.",
+            font=UITheme.F(11), anchor="w",
+            text_color=pal.get("sub", "#95a5a6"),
+        ).pack(fill="x", pady=(2, 0))
         self.url_entry = ctk.CTkEntry(
             self.tab_downloader,
             width=300,
@@ -1038,7 +1093,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             # obvious and wastes the one line the user actually reads. It now
             # says what to do next, and every later update_dl_status() call
             # replaces it with the real outcome of the last action.
-            text="Paste a link or search a song to begin",
+            text="Ready",
             font=UITheme.F(12),
             text_color=_on_color(
                 pill_bg, pal.get("text", "#ecf0f1"), pal.get("bg", "#1e1e24")),
@@ -1175,16 +1230,40 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                  "text_color": "text", "fg_color": "surface"})
         self.dl_context_hint = ctk.CTkLabel(
             self.dl_context_frame,
-            text="Paste a link above, or search for a track on YouTube or SoundCloud.",
+            text="Search by track or artist, then choose a result to load its link.",
             font=UITheme.F(11),
             text_color=pal.get("sub", "#95a5a6"),
             anchor="w", justify="left",
         )
         setattr(self.dl_context_hint, "_theme_roles", {"text_color": "sub"})
         self.dl_context_hint.pack(fill="x", pady=(0, 8))
+        self.dl_discovery_empty = ctk.CTkFrame(
+            self.dl_context_frame,
+            fg_color=pal.get("surface", UITheme.SURFACE_BG),
+            corner_radius=UITheme.RADIUS_LG,
+            border_width=1,
+            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
+        )
+        setattr(self.dl_discovery_empty, "_theme_roles",
+                {"fg_color": "surface", "border_color": "hover"})
+        empty_copy = ctk.CTkFrame(
+            self.dl_discovery_empty, fg_color="transparent")
+        empty_copy.place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(
+            empty_copy, text="Your search results will show here",
+            font=UITheme.F(13, "bold"), anchor="center",
+        ).pack(padx=16, pady=(16, 4))
+        empty_hint = ctk.CTkLabel(
+            empty_copy,
+            text="Type a track or artist above to get started.",
+            font=UITheme.F(11), anchor="center",
+            text_color=pal.get("sub", "#95a5a6"),
+        )
+        empty_hint.pack(padx=16, pady=(0, 16))
+        setattr(empty_hint, "_theme_roles", {"text_color": "sub"})
+        self.dl_discovery_empty.pack(fill="both", expand=True, pady=(2, 0))
         self.dl_search_results = ctk.CTkFrame(
             self.dl_context_frame, fg_color="transparent")
-        self.dl_search_results.pack(fill="x")
         self._track_search_generation = 0
         self._track_search_after = None
 
@@ -2201,13 +2280,16 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.studio_file_card.pack(fill="x", pady=(0, 8))
         file_help = ctk.CTkLabel(
             self.studio_file_card,
-            text="Select a local audio track to preview or remix.",
+            text="Slowed + reverb is the effect mode. Choose a local audio "
+                 "track to preview or remix.",
             font=UITheme.F(11), anchor="w",
             text_color=(getattr(self, "_palette", {}) or {}).get(
                 "sub", "#95a5a6"),
         )
+        self.studio_file_help = file_help
         setattr(file_help, "_theme_roles", {"text_color": "sub"})
         file_help.pack(fill="x", padx=16, pady=(0, 8))
+        self._bind_responsive_wraplength(self.studio_file_card, file_help)
         file_row = ctk.CTkFrame(self.studio_file_card, fg_color="transparent")
         file_row.pack(fill="x", padx=16, pady=(0, 12))
         self.file_frame = file_row
@@ -2290,22 +2372,24 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self.studio_export_card, fg_color="transparent")
         self.ctrl_frame.pack(fill="x", padx=16, pady=(0, 8))
         self.btn_play = ctk.CTkButton(
-            self.ctrl_frame, text="Preview", width=115,
+            self.ctrl_frame, text="Preview", width=115, state="disabled",
             command=self.play_preview)
         self.btn_play.pack(side="left", expand=True, fill="x", padx=(0, 6))
-        self._style_button(self.btn_play, "primary", icon="play")
+        self._style_button(self.btn_play, "secondary", icon="play")
         self.btn_stop = ctk.CTkButton(
             self.ctrl_frame, text="Stop", width=115,
             command=self.stop_preview, state="disabled")
         self.btn_stop.pack(side="left", expand=True, fill="x", padx=(6, 0))
         self._style_button(self.btn_stop, "danger", icon="stop")
+        self.btn_stop.pack_forget()
 
         self.btn_export = ctk.CTkButton(
             self.studio_export_card, text="Export Remix",
             font=UITheme.F(12, "bold"), width=280, height=40,
+            state="disabled",
             command=self.export_studio_track)
         self.btn_export.pack(fill="x", padx=16, pady=(0, 8))
-        self._style_button(self.btn_export, "primary", icon="download")
+        self._style_button(self.btn_export, "secondary", icon="download")
 
         self.studio_progress_bar = ctk.CTkProgressBar(
             self.studio_export_card, width=300)
@@ -2323,6 +2407,10 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                 text_color=(getattr(self, "_palette", {}) or {}).get(
                     "success", "#2ecc71"))
             setattr(self.file_lbl, "_theme_roles", {"text_color": "success"})
+            self.btn_play.configure(state="normal")
+            self.btn_export.configure(state="normal")
+            self._style_button(self.btn_play, "primary", icon="play")
+            self._style_button(self.btn_export, "primary", icon="download")
 
     def build_customization_view(self):
         # Page title lives in the header only — no in-page H1.
@@ -2366,7 +2454,17 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             font=UITheme.F(10), anchor="w", text_color="#95a5a6",
         ).pack(fill="x", padx=16, pady=(0, 12))
 
-        self._build_custom_theme_card()
+        self.custom_theme_card = self._build_custom_theme_card()
+        self.custom_theme_toggle_btn = ctk.CTkButton(
+            settings_scroll, text="Customize colors",
+            height=UITheme.H_CTRL,
+            command=self._toggle_custom_theme_editor,
+        )
+        self.custom_theme_toggle_btn.pack(
+            fill="x", padx=0, pady=(0, 8), before=self.custom_theme_card)
+        self._style_button(self.custom_theme_toggle_btn, "ghost",
+                           bordered=True)
+        self.custom_theme_card.pack_forget()
 
         # Theme selection lives in the dropdown above only (the duplicate row
         # of clickable swatch dots was removed as redundant UI).
@@ -2384,6 +2482,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # Rail behaviour. The collapse state, hover-peek and motion lengths
         # are appearance choices, so they sit here rather than in Performance.
         rail_card = self._settings_card(settings_scroll, "Sidebar & motion")
+        self.rail_card = rail_card
         rail_card.pack(fill="x", padx=0, pady=(0, 8))
 
         self.sb_collapsed_var = tk.BooleanVar(value=not self._sidebar_expanded)
@@ -2443,6 +2542,16 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.nav_anim_speed_lbl.pack(anchor="w", padx=16, pady=(0, 12))
 
         self.tab_customization.place(relx=0, rely=0, relwidth=1, relheight=1)
+
+    def _toggle_custom_theme_editor(self):
+        if self.custom_theme_card.winfo_manager():
+            self.custom_theme_card.pack_forget()
+            label = "Customize colors"
+        else:
+            self.custom_theme_card.pack(
+                fill="x", padx=0, pady=(0, 8), before=self.rail_card)
+            label = "Hide color editor"
+        self.custom_theme_toggle_btn.configure(text=label)
 
     # --- Sidebar & motion preferences ------------------------------------
     # Each one applies the moment it is changed: the rail is cheap to
@@ -2604,10 +2713,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             font=UITheme.F(11),
             text_color=(getattr(self, "_palette", {}) or {}).get(
                 "sub", "#95a5a6"),
-            anchor="w",
+            anchor="w", wraplength=600, justify="left",
         )
         setattr(self.perf_status, "_theme_roles", {"text_color": "sub"})
         self.perf_status.pack(anchor="w", padx=16, pady=(0, 14))
+        self._bind_responsive_wraplength(
+            tuning, aria2_help, fragment_help, save_hint, self.perf_status)
 
         # Card 2: maintenance actions.
         maint = self._settings_card(scroll, "Maintenance")
@@ -2711,12 +2822,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
     # Pages whose views are built on demand instead of at startup.
     # Each entry maps the page name to (tab attribute, builder, title).
-    # Downloader builds in __init__ (it is the landing page); the rest build
-    # on first show_frame, which keeps ~5/6 of widget construction out of
-    # startup. _page_frames entries start as None until built.
+    # The Download view builds in __init__ (it is the landing page); the
+    # remaining views build on first show_frame, keeping most widget work out
+    # of startup. _page_frames entries start as None until built.
     _LAZY_PAGES = (
-        ('queue', 'tab_queue', 'build_queue_view', 'Download Queue'),
-        ('history', 'tab_history', 'build_history_view', 'Download History'),
+        ('queue', 'tab_queue', 'build_queue_view', 'Active downloads'),
+        ('history', 'tab_history', 'build_history_view', 'Completed downloads'),
         ('studio', 'tab_studio', 'build_studio_view', 'Slowed + Reverb Studio'),
         ('aep', 'tab_aep', 'build_aep_view', 'AEP Version Converter'),
         ('settings', 'tab_customization', 'build_customization_view',
@@ -2826,11 +2937,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # the residual black-flash on click-through.
         if name == getattr(self, '_current_page', None):
             return
-        pages = self._page_frames
+        downloads_pages = {"downloader", "queue", "history"}
+        page_root = "downloader" if name in downloads_pages else name
         page_titles = {
-            'downloader': 'Media Downloader',
-            'queue': 'Download Queue',
-            'history': 'Download History',
+            'downloader': 'Downloads',
+            'queue': 'Downloads',
+            'history': 'Downloads',
             'studio': 'Slowed + Reverb Studio',
             'aep': 'AEP Version Converter',
             'settings': 'Appearance',
@@ -2839,8 +2951,28 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         }
         self.title_lbl.configure(text=page_titles.get(name, ''))
 
-        target = pages.get(name)
-        others = [f for f in pages.values() if f is not target]
+        current_page = getattr(self, '_current_page', None)
+        current_root = ("downloader" if current_page in downloads_pages
+                        else current_page)
+        if current_root == page_root and name in downloads_pages:
+            self._show_downloads_section(name)
+            self._current_page = name
+            if name == "history":
+                self._refresh_history_view()
+            elif name == "queue":
+                self._refresh_queue_tab()
+            return
+
+        pages = {
+            "downloader": self.tab_downloads,
+            "studio": self.tab_studio,
+            "aep": self.tab_aep,
+            "settings": self.tab_customization,
+            "performance": self.tab_performance,
+            "updates": self.tab_updates,
+        }
+        target = pages.get(page_root)
+        others = [frame for frame in pages.values() if frame is not target]
 
         # Map the incoming page FIRST and unmap the remaining ones after.
         # The old order (unmap everything, then map the target) briefly
@@ -2868,14 +3000,16 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self.update_idletasks()
         except Exception:
             pass
-        btn = self.nav_buttons.get(name)
+        if name in downloads_pages:
+            self._show_downloads_section(name)
+        btn = self.nav_buttons.get(page_root)
         if btn is not None:
             try:
                 self._animate_nav_to(btn)
             except Exception:
                 pass
 
-        self._set_active_nav(name)
+        self._set_active_nav(page_root)
         self._current_page = name
 
         # Refresh dynamic tabs when they become visible
@@ -2883,6 +3017,35 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self._refresh_history_view()
         elif name == "queue":
             self._refresh_queue_tab()
+
+    def _show_downloads_section(self, name: str):
+        """Raise one Downloads view while keeping its navigation in place."""
+        page_names = {
+            "downloader": "Download",
+            "queue": "Queue",
+            "history": "History",
+        }
+        selected = self._page_frames[name]
+        for view_name in ("downloader", "queue", "history"):
+            view = self._page_frames[view_name]
+            if view is not selected:
+                view.place_forget()
+        selected.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.downloads_section_tabs.set(page_names[name])
+        self._sync_downloads_summary()
+
+    def _sync_downloads_summary(self):
+        """Keep the Downloads overview in sync with queue and library counts."""
+        manager = getattr(self, "_queue_manager", None)
+        items = manager.items if manager else []
+        waiting = sum(item.status == "pending" for item in items)
+        active = sum(item.status == "active" for item in items)
+        completed = getattr(self, "_history_total", 0)
+        if not waiting and not active and not completed:
+            text = "Ready for a new download"
+        else:
+            text = f"{waiting} waiting · {active} downloading · {completed} done"
+        self.downloads_summary_lbl.configure(text=text)
 
     def _set_active_nav(self, active_name: str):
         # Skip entirely when nothing changed: a repaint redraws every row
@@ -2971,12 +3134,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     # -----------------
     # Collapsible sidebar
     # -----------------
-    # The pages you work in, then the pages you tune. The flat order is
-    # unchanged - Ctrl+1..8 map to downloader, queue, history, studio,
-    # aep converter, settings, performance, update center - grouping only
-    # adds a header above each set.
-    _SB_GROUPS = (("MENU", ("downloader", "queue", "history", "studio", "aep")),
-                  ("SETUP", ("settings", "performance", "updates")))
+    # Downloads is one workspace with three in-page sections; creative tools
+    # and preferences remain distinct destinations.
+    _SB_GROUPS = (("WORKSPACE", ("downloader",)),
+                  ("CREATE", ("studio", "aep")),
+                  ("PREFERENCES", ("settings", "performance", "updates")))
     # Shown in each row's right slot, mirroring the <Control-N> bindings.
     _SB_KEYS = {"downloader": "1", "queue": "2", "history": "3",
                 "studio": "4", "aep": "5", "settings": "6",
@@ -2997,13 +3159,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # row's mark is geometry the palette can ink, not an emoji the system
         # font gets to decide the size, weight and colour of.
         self._sb_items = {
-            'downloader': ('download', 'Downloader'),
-            'queue': ('queue', 'Queue'),
-            'history': ('history', 'History'),
+            'downloader': ('download', 'Downloads'),
             'studio': ('studio', 'Studio'),
             'aep': ('aep', 'AEP Convert'),
-            'settings': ('settings', 'Theme'),
-            'performance': ('performance', 'Speed'),
+            'settings': ('settings', 'Appearance'),
+            'performance': ('performance', 'Performance'),
             'updates': ('update', 'Updates'),
         }
         # Hover tips: the row's own name plus its shortcut. A sentence here sits
@@ -4388,6 +4548,18 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         setattr(hdr, "_theme_roles", {"text_color": "text"})
         return card
 
+    def _bind_responsive_wraplength(
+            self, parent, *labels, maximum: int = 640,
+            horizontal_inset: int = 40) -> None:
+        """Keep wrapped copy inside its card as the window is resized."""
+        def resize(event):
+            wraplength = max(
+                180, min(maximum, int(event.width) - horizontal_inset))
+            for label in labels:
+                label.configure(wraplength=wraplength)
+
+        parent.bind("<Configure>", resize, add="+")
+
     def _iter_widgets(self, root=None):
         if root is None:
             root = self
@@ -4588,6 +4760,10 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         pal = COLOR_THEMES.get(name)
         if not pal:
             return
+        if (name == CUSTOM_THEME_NAME
+                and hasattr(self, "custom_theme_card")
+                and not self.custom_theme_card.winfo_manager()):
+            self._toggle_custom_theme_editor()
         # Pages can create rows and labels after their initial build, and
         # palette-derived colors in custom themes are not in the legacy table.
         # Discover them against the palette they currently display before
@@ -4847,7 +5023,10 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self._show_error_dialog("Module Missing", "sounddevice package missing.")
             return
         self.btn_play.configure(state="disabled")
+        self._style_button(self.btn_play, "secondary", icon="play")
         self.btn_stop.configure(state="normal")
+        self.btn_stop.pack(
+            side="left", expand=True, fill="x", padx=(6, 0))
         # Read widget values on the main thread; playback_worker must not touch Tk.
         _path = self.studio_file_path
         _speed = float(self.sp_sld.get())
@@ -4888,7 +5067,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
     def reset_studio_buttons(self):
         self.after(0, lambda: self.btn_play.configure(state="normal"))
-        self.after(0, lambda: self.btn_stop.configure(state="disabled"))
+        self.after(0, lambda: self._style_button(
+            self.btn_play, "primary", icon="play"))
+        self.after(0, self.btn_stop.pack_forget)
 
     def update_studio_progress(self, value):
         self.after(0, lambda: self.studio_progress_bar.set(min(max(value, 0.0), 1.0)))

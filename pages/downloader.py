@@ -328,6 +328,13 @@ class DownloaderPageMixin:
         self.dl_context_hint.configure(text=message)
         for child in self.dl_search_results.winfo_children():
             child.destroy()
+        if self.url_entry.get().strip():
+            self.dl_discovery_empty.pack_forget()
+            self.dl_search_results.pack(fill="x")
+        else:
+            self.dl_search_results.pack_forget()
+            self.dl_discovery_empty.pack(
+                fill="both", expand=True, pady=(2, 0))
 
     def _show_track_search_results(self, query, generation, provider,
                                    results, error):
@@ -342,6 +349,8 @@ class DownloaderPageMixin:
             return
         for child in self.dl_search_results.winfo_children():
             child.destroy()
+        self.dl_discovery_empty.pack_forget()
+        self.dl_search_results.pack(fill="x")
         provider_title = (
             "SoundCloud" if provider == "soundcloud" else "YouTube")
         self.dl_context_title.configure(text=f"{provider_title} results")

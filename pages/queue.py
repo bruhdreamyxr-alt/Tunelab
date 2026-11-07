@@ -1,4 +1,4 @@
-"""The Download Queue page: everything that builds and drives tab_queue.
+"""The active Downloads view: everything that builds and drives tab_queue.
 Extracted from ui.py so the shell stops growing - the methods are
 mixed into UniversalAudioStudio and keep their exact names."""
 
@@ -18,7 +18,7 @@ logger = logging.getLogger("universal_audio_studio.pages.queue")
 
 
 class QueuePageMixin:
-    """The Download Queue page: everything that builds and drives tab_queue."""
+    """The active Downloads view, including queue actions and progress."""
 
     # Names the shell (or another page) owns: declared so the type
     # checker can see them from here, the convention ui_widgets uses.
@@ -26,6 +26,7 @@ class QueuePageMixin:
     _last_downloaded_file: Any
     _refresh_tag_target: Any
     _set_nav_badge: Any
+    _sync_downloads_summary: Any
     _style_button: Any
     after: Any
     btn_edit_tags: Any
@@ -108,11 +109,23 @@ class QueuePageMixin:
             pass
 
     def build_queue_view(self):
-        # Page title lives in the header only — no in-page H1.
+        pal = getattr(self, "_palette", {}) or {}
+        header = ctk.CTkFrame(self.tab_queue, fg_color="transparent")
+        header.pack(fill="x", padx=UITheme.PAD_X, pady=(12, 0))
+        ctk.CTkLabel(
+            header, text="Active downloads",
+            font=UITheme.F(16, "bold"), anchor="w",
+        ).pack(side="left")
+        self.queue_status = ctk.CTkLabel(
+            header, text="Queue is empty",
+            font=UITheme.F(11), anchor="e",
+            text_color=pal.get("sub", "#95a5a6"),
+        )
+        self.queue_status.pack(side="right")
+        setattr(self.queue_status, "_theme_roles", {"text_color": "sub"})
 
         # Themed row list (CTk labels) replacing the raw tk.Listbox, so the
         # queue follows the active palette like every other widget.
-        pal = getattr(self, "_palette", {}) or {}
         self.queue_rows = _QueueRowList(self.tab_queue, palette=pal)
         self.queue_rows.on_selection_change = self._update_queue_controls
 
@@ -172,12 +185,12 @@ class QueuePageMixin:
         self.queue_empty_state = ctk.CTkFrame(
             self.queue_rows._parent_frame, fg_color="transparent")
         ctk.CTkLabel(
-            self.queue_empty_state, text="Your queue is empty",
-            font=UITheme.F(14, "bold"),
+            self.queue_empty_state, text="Nothing is downloading yet",
+            font=UITheme.F(15, "bold"),
         ).pack(pady=(0, 4))
         self.queue_empty_hint = ctk.CTkLabel(
             self.queue_empty_state,
-            text="Add a link on the Downloader page to get started.",
+            text="Add links from Download to build a batch, then start it here.",
             font=UITheme.F(11),
             text_color=pal.get("sub", "#95a5a6"),
         )
@@ -192,10 +205,6 @@ class QueuePageMixin:
         self._style_button(self.queue_add_link_btn, "primary", icon="plus")
         self.queue_empty_state.place(
             relx=0.5, rely=0.5, anchor="center")
-
-        self.queue_status = ctk.CTkLabel(self.tab_queue, text="Idle", font=UITheme.F(11),
-                                         text_color=(getattr(self, "_palette", {}) or {}).get("sub", "#95a5a6"))
-        self.queue_status.pack(pady=(6, 0))
 
         self.tab_queue.place(relx=0, rely=0, relwidth=1, relheight=1)
 
@@ -260,7 +269,7 @@ class QueuePageMixin:
             relx=0.5, rely=0.5, anchor="center")
 
     def _queue_add_link(self):
-        """Open Downloader and focus the URL field from the empty state."""
+        """Open the New download view and focus its URL field."""
         self.show_frame("downloader")
         self.url_entry.focus_set()
 
@@ -284,6 +293,7 @@ class QueuePageMixin:
         # reports work waiting for its turn (0 clears back to the "2" digit).
         self._set_nav_badge('queue', max(0, total - done))
         self._update_queue_controls()
+        self._sync_downloads_summary()
 
     def _update_queue_controls(self):
         """Enable queue actions only when their operation is available."""

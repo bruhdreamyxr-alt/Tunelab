@@ -1,4 +1,4 @@
-"""The Download History page: search, sort, paging, re-download and
+"""The completed Downloads view: search, sort, paging, re-download and
 pruning. Extracted from ui.py alongside the queue page."""
 
 import logging
@@ -21,7 +21,7 @@ logger = logging.getLogger("universal_audio_studio.pages.history")
 
 
 class HistoryPageMixin:
-    """The Download History page: search, sort, paging, re-download and"""
+    """The completed Downloads view, including library and recovery actions."""
 
     # Names the shell (or another page) owns: declared so the type
     # checker can see them from here, the convention ui_widgets uses.
@@ -32,6 +32,7 @@ class HistoryPageMixin:
     _show_error_dialog: Any
     _start_worker: Any
     _style_button: Any
+    _sync_downloads_summary: Any
     _set_pref: Any
     after: Any
     after_cancel: Any
@@ -44,9 +45,20 @@ class HistoryPageMixin:
 
 
     def build_history_view(self):
-        """Build the Download History tab: scrollable list of past downloads
+        """Build the completed Downloads view: scrollable list of past downloads
         with re-download buttons and a clear-history control."""
-        # Page title lives in the header only — no in-page H1.
+        heading = ctk.CTkFrame(self.tab_history, fg_color="transparent")
+        heading.pack(fill="x", padx=UITheme.PAD_X, pady=(12, 4))
+        ctk.CTkLabel(
+            heading, text="Completed downloads",
+            font=UITheme.F(16, "bold"), anchor="w",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            heading, text="Search, revisit, or tidy up your library.",
+            font=UITheme.F(11), anchor="w",
+            text_color=(getattr(self, "_palette", {}) or {}).get(
+                "sub", "#95a5a6"),
+        ).pack(fill="x", pady=(2, 0))
 
         # Palette snapshot once at the top so every widget below resolves its
         # colors from the active palette instead of a per-call getattr.
@@ -372,6 +384,8 @@ class HistoryPageMixin:
                 text=f"{len(history)} of {total_all} entries")
         else:
             self.history_count_lbl.configure(text=f"{len(history)} entries")
+        self._history_total = total_all
+        self._sync_downloads_summary()
 
         # Only offer the prune when there is something to prune, and count from
         # the unfiltered list so a search box cannot make a missing file look
@@ -410,7 +424,7 @@ class HistoryPageMixin:
             ).pack(pady=(0, 10))
             action = ctk.CTkButton(
                 empty,
-                text="Clear search" if query else "Go to Downloader",
+                text="Clear search" if query else "Go to Download",
                 width=150, height=UITheme.H_SM,
                 command=(lambda: self.history_search_var.set("")) if query
                 else (lambda: self.show_frame("downloader")),

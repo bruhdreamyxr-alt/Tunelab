@@ -338,6 +338,7 @@ class UpdatesPageMixin:
             status, text="", font=UITheme.F(12), anchor="w",
             wraplength=640, justify="left")
         self.updates_status_lbl.pack(anchor="w", padx=16, pady=(0, 4))
+        self._bind_responsive_wraplength(status, self.updates_status_lbl)
 
         # Spinner shown while an update check is in flight.
         _pal = getattr(self, "_palette", {}) or {}
@@ -402,6 +403,7 @@ class UpdatesPageMixin:
         )
         setattr(auto_update_hint, "_theme_roles", {"text_color": "sub"})
         auto_update_hint.pack(anchor="w", padx=16, pady=(0, 10))
+        self._bind_responsive_wraplength(engine, auto_update_hint)
 
         # A version the user skipped, with the way back. The skip button on
         # the banner was otherwise permanent-until-a-newer-release with no way
@@ -411,6 +413,8 @@ class UpdatesPageMixin:
             self.updates_skip_card, text="", font=UITheme.F(11),
             anchor="w", wraplength=640, justify="left")
         self.updates_skip_lbl.pack(anchor="w", padx=16, pady=(4, 0))
+        self._bind_responsive_wraplength(
+            self.updates_skip_card, self.updates_skip_lbl)
         undo = ctk.CTkButton(
             self.updates_skip_card, text="Undo skip", width=160,
             cursor="hand2", command=self._updates_undo_skip)
@@ -428,6 +432,7 @@ class UpdatesPageMixin:
             font=UITheme.F(11), anchor="w",
             text_color=(getattr(self, "_palette", {}) or {}).get("sub", "#95a5a6"))
         self.updates_notes_title.pack(anchor="w", padx=16, pady=(4, 0))
+        self._bind_responsive_wraplength(notes, self.updates_notes_title)
         self.updates_notes_box = ctk.CTkTextbox(notes, height=220,
                                                 wrap="word")
         self.updates_notes_box.pack(fill="x", padx=16, pady=(0, 8))

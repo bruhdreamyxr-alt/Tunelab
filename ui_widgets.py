@@ -586,7 +586,7 @@ class UiSplitsMixin:
 
         self._start_worker(worker)
 
-    def _build_custom_theme_card(self):
+    def _build_custom_theme_card(self) -> ctk.CTkFrame:
         """The 'Custom colors' card: pick each role, watch contrast as you go."""
         card = self._settings_card(self.settings_scroll, "Custom colors")
         card.pack(fill="x", padx=0, pady=(0, 8))
@@ -686,6 +686,7 @@ class UiSplitsMixin:
         self._style_button(reset_btn, "ghost")
 
         self._refresh_custom_theme_ui()
+        return card
 
     def _pick_custom_role(self, role: str):
         """Open the OS colour chooser for *role*, then apply the result."""
@@ -717,6 +718,7 @@ class UiSplitsMixin:
             return
 
         self.btn_export.configure(text="Rendering...", state="disabled")
+        self._style_button(self.btn_export, "secondary", icon="download")
         self.update_studio_progress(0.0)
 
         # Capture widget values on the main thread before starting the worker.
@@ -789,9 +791,13 @@ class UiSplitsMixin:
                         os.remove(temp_wav)
                     except Exception:
                         logger.debug("Failed to remove temp wav", exc_info=True)
-                self.after(0, lambda: self.btn_export.configure(text="Export Remix", state="normal"))
+                self.after(0, self._studio_export_finished)
 
         self._start_worker(run_export)
+
+    def _studio_export_finished(self):
+        self.btn_export.configure(text="Export Remix", state="normal")
+        self._style_button(self.btn_export, "primary", icon="download")
 
     # --- AEP Version Converter (TAB: 'aep') ---
     def build_aep_view(self):
@@ -850,6 +856,8 @@ class UiSplitsMixin:
                 "sub", "#95a5a6"))
         setattr(self.aep_src_ver_lbl, "_theme_roles", {"text_color": "sub"})
         self.aep_src_ver_lbl.pack(fill="x", padx=16, pady=(0, 12))
+        self._bind_responsive_wraplength(
+            src_card, src_help, self.aep_src_ver_lbl)
 
         # Target year card: radio chips, defaulting to the newest.
         tgt_card = self._settings_card(
@@ -859,7 +867,8 @@ class UiSplitsMixin:
         target_help = ctk.CTkLabel(
             tgt_card,
             text="Choose a source file to check target compatibility.",
-            font=UITheme.F(11), anchor="w",
+            font=UITheme.F(11), anchor="w", wraplength=640,
+            justify="left",
             text_color=(getattr(self, "_palette", {}) or {}).get(
                 "sub", "#95a5a6"))
         setattr(target_help, "_theme_roles", {"text_color": "sub"})
@@ -902,6 +911,8 @@ class UiSplitsMixin:
         setattr(compatibility_note, "_theme_roles", {"text_color": "warning"})
         compatibility_note.pack(fill="x", padx=16, pady=(0, 12))
         self.aep_compatibility_note = compatibility_note
+        self._bind_responsive_wraplength(
+            tgt_card, target_help, compatibility_note)
 
         # Destination + Convert card.
         out_card = self._settings_card(scroll, "3. Review and convert")
@@ -920,12 +931,15 @@ class UiSplitsMixin:
             out_card, text="Choose a file first.",
             font=UITheme.F(11), anchor="w", wraplength=640, justify="left")
         self.aep_dest_lbl.pack(fill="x", padx=16, pady=(0, 8))
+        self._bind_responsive_wraplength(out_card, dest_help,
+                                         self.aep_dest_lbl)
         # Convert button + progress.
         self.aep_convert_btn = ctk.CTkButton(
             out_card, text="Convert file", height=UITheme.H_LG,
+            state="disabled",
             command=self.start_aep_convert)
         self.aep_convert_btn.pack(fill="x", padx=16, pady=(0, 8))
-        self._style_button(self.aep_convert_btn, "primary")
+        self._style_button(self.aep_convert_btn, "secondary")
         self.aep_progress = ctk.CTkProgressBar(out_card, width=400)
         self.aep_progress.pack(fill="x", padx=16, pady=(0, 12))
         self.aep_progress.set(0.0)
@@ -1041,10 +1055,8 @@ class UiSplitsMixin:
     def _refresh_aep_dest_label(self):
         """Show where the converted copy will land, with the from-to route."""
         if not getattr(self, "aep_src_path", ""):
-            try:
-                self.aep_dest_lbl.configure(text="Choose a file first.")
-            except Exception:
-                pass
+            self.aep_dest_lbl.configure(text="Choose a file first.")
+            self._set_aep_convert_available(False)
             return
         import aep_convert  # local module
         year = self._aep_target_year()
@@ -1053,6 +1065,8 @@ class UiSplitsMixin:
         except Exception:
             return
         src_ver = getattr(self, "aep_src_lbl_version", "") or ""
+        self._set_aep_convert_available(
+            not getattr(self, "aep_busy", False))
         try:
             if src_ver:
                 try:
@@ -1070,6 +1084,13 @@ class UiSplitsMixin:
         except Exception:
             pass
 
+    def _set_aep_convert_available(self, available: bool) -> None:
+        self.aep_convert_btn.configure(
+            state="normal" if available else "disabled")
+        self._style_button(
+            self.aep_convert_btn,
+            "primary" if available else "secondary")
+
     def _on_aep_year_change(self):
         self._refresh_aep_dest_label()
 
@@ -1083,8 +1104,8 @@ class UiSplitsMixin:
         year = self._aep_target_year()
         self.aep_busy = True
         try:
-            self.aep_convert_btn.configure(state="disabled",
-                                           text="Converting...")
+            self.aep_convert_btn.configure(text="Converting...")
+            self._set_aep_convert_available(False)
             self.aep_progress.set(0.15)
         except Exception:
             pass
@@ -1118,8 +1139,8 @@ class UiSplitsMixin:
         """Re-enable the UI and confirm the converted copy's path."""
         self.aep_busy = False
         try:
-            self.aep_convert_btn.configure(state="normal",
-                                           text="Convert File")
+            self.aep_convert_btn.configure(text="Convert File")
+            self._set_aep_convert_available(True)
             self.aep_progress.set(1.0)
         except Exception:
             pass
@@ -1141,8 +1162,8 @@ class UiSplitsMixin:
         """Restore the UI, then show the failure with a copyable traceback."""
         self.aep_busy = False
         try:
-            self.aep_convert_btn.configure(state="normal",
-                                           text="Convert File")
+            self.aep_convert_btn.configure(text="Convert File")
+            self._set_aep_convert_available(True)
             self.aep_progress.set(0.0)
         except Exception:
             pass

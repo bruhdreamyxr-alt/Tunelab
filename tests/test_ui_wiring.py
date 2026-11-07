@@ -318,6 +318,7 @@ class PasteAnywhereTests(unittest.TestCase):
         self.assertIs(app.aep_src_lbl.master.master, app.aep_src_card)
         self.assertIs(app.aep_src_ver_lbl.master, app.aep_src_card)
         self.assertIs(app.aep_convert_btn.master, app.aep_output_card)
+        self.assertEqual(app.aep_convert_btn.cget("state"), "disabled")
         self.assertIs(app.aep_progress.master, app.aep_output_card)
         self.assertIn("are not migrated",
                       app.aep_compatibility_note.cget("text"))
@@ -388,6 +389,10 @@ class PasteAnywhereTests(unittest.TestCase):
             app.browse_aep_file()
         self.assertEqual(app.aep_progress.get(), 0.0)
         self.assertEqual(app.aep_src_lbl_version, "")
+        self.assertEqual(app.aep_convert_btn.cget("state"), "normal")
+        app.aep_src_path = ""
+        app._refresh_aep_dest_label()
+        self.assertEqual(app.aep_convert_btn.cget("state"), "disabled")
 
     def test_aep_conversion_refusal_is_shown_without_traceback(self):
         import aep_convert
@@ -416,11 +421,37 @@ class PasteAnywhereTests(unittest.TestCase):
         self.assertIs(app.rv_sld.master, app.studio_effects_card)
         self.assertIs(app.btn_play.master, app.ctrl_frame)
         self.assertIs(app.btn_export.master, app.studio_export_card)
+        self.assertEqual(app.btn_play.cget("state"), "disabled")
+        self.assertEqual(app.btn_export.cget("state"), "disabled")
+        self.assertFalse(app.btn_stop.winfo_manager())
+        self.assertIn("effect mode", app.studio_file_help.cget("text"))
+
+        with mock.patch(
+                "ui.filedialog.askopenfilename",
+                return_value=r"C:\Temp\sample.mp3"):
+            app.load_studio_file()
+        self.assertEqual(app.btn_play.cget("state"), "normal")
+        self.assertEqual(app.btn_export.cget("state"), "normal")
+        self.assertFalse(app.btn_stop.winfo_manager())
 
         app.sp_sld._command(1.2)
         app.rv_sld._command(0.65)
         self.assertEqual(app.sp_lbl.cget("text"), "1.20x")
         self.assertEqual(app.rv_lbl.cget("text"), "65%")
+        app.studio_file_path = ""
+        app.btn_play.configure(state="disabled")
+        app.btn_export.configure(state="disabled")
+        app._style_button(app.btn_play, "secondary", icon="play")
+        app._style_button(app.btn_export, "secondary", icon="download")
+
+    def test_downloader_empty_discovery_has_an_explicit_prompt(self):
+        app = self.app
+        app.show_frame("downloader")
+        app.url_entry.delete(0, "end")
+        app._show_track_search_message("Paste a link or search.")
+        self.assertEqual(
+            app.dl_discovery_empty.winfo_manager(), "pack")
+        self.assertFalse(app.dl_search_results.winfo_manager())
 
     def test_a_visible_field_keeps_its_own_paste(self):
         app = self.app
@@ -492,7 +523,7 @@ class QueueRefreshTests(unittest.TestCase):
         body = _method_source("_rebuild_queue_list")
         self.assertIn("_queue_show_empty_placeholder", body)
         src = _source()
-        self.assertIn('text="Your queue is empty"', src)
+        self.assertIn('text="Nothing is downloading yet"', src)
         self.assertIn('text="Add a link"', src)
         self.assertIn("self._queue_add_link", src)
 
@@ -841,7 +872,7 @@ class ButtonPaletteTests(unittest.TestCase):
 
 
 class PageTitleTests(unittest.TestCase):
-    """The header owns each page title; pages must not repeat it."""
+    """The shell owns the workspace title; views use contextual headings."""
 
     def test_no_in_page_h1_titles(self):
         src = _source()
@@ -849,7 +880,7 @@ class PageTitleTests(unittest.TestCase):
                       "Download History", "Appearance Settings"):
             self.assertNotIn(
                 'text="%s"' % title, src,
-                "duplicate H1 — the header title_lbl already shows %r" % title)
+                "stale page title %r should not be rendered" % title)
 
     def test_performance_scroll_does_not_repeat_the_header_title(self):
         self.assertNotIn('label_text="Performance Settings"', _source())
@@ -1847,8 +1878,8 @@ class RailIconTests(unittest.TestCase):
 
     def test_every_nav_row_maps_to_an_icon_that_draws_something(self):
         body = _method_source("_build_sidebar")
-        for name in ("download", "queue", "history", "studio", "aep",
-                     "settings", "performance", "update"):
+        for name in ("download", "studio", "aep", "settings",
+                     "performance", "update"):
             self.assertIn(f"('{name}',", body)
         from ui import _icon_shapes
         for name in self.ICONS:
@@ -1976,9 +2007,33 @@ class RailKeyboardTests(unittest.TestCase):
         first = self.app._focusables[0]
         self.assertEqual(getattr(first, "_nav_name", None), "downloader")
 
+    def test_download_views_share_one_workspace_and_keep_their_routes(self):
+        app = self.app
+        self.assertIs(app.tab_downloads.master, app.content_frame)
+        self.assertIs(app.tab_downloader.master, app.downloads_viewport)
+        self.assertIs(app.tab_queue.master, app.downloads_viewport)
+        self.assertIs(app.tab_history.master, app.downloads_viewport)
+
+        for route, label in (("downloader", "Download"),
+                             ("queue", "Queue"),
+                             ("history", "History")):
+            app.show_frame(route)
+            app.update_idletasks()
+            self.assertEqual(app._current_page, route)
+            self.assertEqual(app.title_lbl.cget("text"), "Downloads")
+            self.assertEqual(app.downloads_section_var.get(), label)
+            self.assertEqual(app.nav_buttons["downloader"]._nav_name,
+                             "downloader")
+            self.assertEqual(app._active_nav_name, "downloader")
+            selected = app._page_frames[route]
+            self.assertEqual(selected.winfo_manager(), "place")
+            for other in ("downloader", "queue", "history"):
+                if other != route:
+                    self.assertEqual(app._page_frames[other].winfo_manager(), "")
+
     def test_a_row_answers_enter_and_space_by_switching_page(self):
         app = self.app
-        row = app.nav_buttons["history"]
+        row = app.nav_buttons["studio"]
         # CTkFrame.bind() forwards to the frame's own canvas, so that is where
         # focus has to sit for Enter and space to reach the row at all.
         target = app._focus_target(row)
@@ -1988,7 +2043,7 @@ class RailKeyboardTests(unittest.TestCase):
             target.focus_set()
             target.event_generate(sequence, when="now")
             app.update_idletasks()
-            self.assertEqual(app._current_page, "history",
+            self.assertEqual(app._current_page, "studio",
                              f"{sequence} did not switch page")
 
     def test_a_row_takes_focus_so_traversal_can_stop_on_it(self):
@@ -2001,13 +2056,13 @@ class RailKeyboardTests(unittest.TestCase):
     def test_the_ring_follows_focus_and_is_cleared_when_focus_leaves(self):
         app = self.app
         app.show_frame("downloader")
-        app._nav_focus("queue")
-        self.assertEqual(app._sb_focus_name, "queue")
-        row = app.nav_buttons["queue"]
+        app._nav_focus("studio")
+        self.assertEqual(app._sb_focus_name, "studio")
+        row = app.nav_buttons["studio"]
         # The ring goes through the rail's own repaint, because a border set
         # directly would be wiped by the next hover.
         self.assertGreaterEqual(int(row.cget("border_width")), 1)
-        app._nav_blur("queue")
+        app._nav_blur("studio")
         self.assertIsNone(app._sb_focus_name)
         self.assertEqual(int(row.cget("border_width")), 0)
 
@@ -2420,6 +2475,36 @@ class CustomThemeEditorTests(unittest.TestCase):
         self.app = app
         return self.app
 
+    def test_custom_color_editor_is_opt_in(self):
+        app = self.app
+        if app.custom_theme_card.winfo_manager():
+            app._toggle_custom_theme_editor()
+        self.assertEqual(app.custom_theme_card.winfo_manager(), "")
+        self.assertEqual(app.custom_theme_toggle_btn.cget("text"),
+                         "Customize colors")
+
+        app._toggle_custom_theme_editor()
+        self.assertEqual(app.custom_theme_card.winfo_manager(), "pack")
+        self.assertEqual(app.custom_theme_toggle_btn.cget("text"),
+                         "Hide color editor")
+        app._toggle_custom_theme_editor()
+        self.assertEqual(app.custom_theme_card.winfo_manager(), "")
+
+    def test_selecting_the_custom_theme_opens_its_editor(self):
+        app = self.app
+        old_theme = app._color_theme_name
+        was_visible = bool(app.custom_theme_card.winfo_manager())
+        if was_visible:
+            app._toggle_custom_theme_editor()
+        try:
+            app.apply_color_theme(ui.CUSTOM_THEME_NAME)
+            self.assertEqual(app.custom_theme_card.winfo_manager(), "pack")
+        finally:
+            app.apply_color_theme(old_theme)
+            is_visible = bool(app.custom_theme_card.winfo_manager())
+            if is_visible != was_visible:
+                app._toggle_custom_theme_editor()
+
     def test_a_derived_role_saved_by_an_older_build_is_dropped_on_load(self):
         """A prefs file may still name a role the picker no longer offers.
 
@@ -2601,7 +2686,7 @@ class CustomThemeEditorTests(unittest.TestCase):
             action = next(
                 widget for widget in self.app._history_entries_frame.winfo_children()[0].winfo_children()
                 if isinstance(widget, ctk.CTkButton))
-            self.assertEqual(action.cget("text"), "Go to Downloader")
+            self.assertEqual(action.cget("text"), "Go to Download")
             action.invoke()
             self.assertEqual(self.app._current_page, "downloader")
 
@@ -3324,6 +3409,24 @@ class PreviewStopButtonTests(unittest.TestCase):
         body = _method_source("_show_stop_button")
         self.assertIn("button.grid()", body)
         self.assertIn("button.grid_remove()", body)
+
+
+class ResponsiveCopyTests(unittest.TestCase):
+    def test_wrapped_copy_tracks_its_parent_width(self):
+        body = _method_source("_bind_responsive_wraplength")
+        self.assertIn('parent.bind("<Configure>"', body)
+        self.assertIn("event.width", body)
+        self.assertIn("label.configure(wraplength=wraplength)", body)
+
+    def test_long_settings_copy_uses_responsive_wrapping(self):
+        src = _source() + (_REPO / "ui_widgets.py").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            "self._bind_responsive_wraplength(\n            tgt_card, "
+            "target_help, compatibility_note)", src)
+        self.assertIn("self._bind_responsive_wraplength(\n"
+                      "            tuning, aria2_help, fragment_help, "
+                      "save_hint, self.perf_status)", src)
 
 
 class ProgressRowVisibilityTests(unittest.TestCase):

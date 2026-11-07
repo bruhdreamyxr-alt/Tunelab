@@ -52,7 +52,8 @@ class UpdateCenterWiringTests(unittest.TestCase):
         src = _source()
         self.assertIn("'updates': ('update', 'Updates'),", src)
         self.assertIn('"updates": "8"', src)
-        self.assertIn('("SETUP", ("settings", "performance", "updates"))', src)
+        self.assertIn(
+            '("PREFERENCES", ("settings", "performance", "updates"))', src)
         # The Ctrl+N loop must list it, or the hint lies.
         self.assertIn(
             '("downloader", "queue", "history", "studio", "aep", "settings",',
@@ -97,6 +98,14 @@ class UpdateCenterCheckFlowTests(unittest.TestCase):
     def test_the_notes_browser_reads_the_release_body(self):
         body = _method_source("_updates_fill_notes")
         self.assertIn('(release or {}).get("body")', body)
+
+    def test_long_content_is_reachable_in_the_scrollable_page(self):
+        body = _method_source("build_updates_view")
+        self.assertIn("ctk.CTkScrollableFrame(self.tab_updates", body)
+        self.assertIn("scroll.pack(fill=\"both\", expand=True", body)
+        self.assertIn("self.updates_notes_box.pack(fill=\"x\"", body)
+        self.assertIn("self._bind_responsive_wraplength(engine, auto_update_hint)",
+                      body)
 
 
 class UpdateCenterSkipRoundTripTests(unittest.TestCase):
