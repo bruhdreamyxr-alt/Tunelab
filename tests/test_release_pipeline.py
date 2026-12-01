@@ -235,6 +235,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.ref, 'refs/tags/')",
                       _read(".github/workflows/release.yml"))
 
+    def test_workflow_actions_are_pinned_to_full_commit_shas(self):
+        workflow = _read(".github/workflows/release.yml")
+        refs = re.findall(
+            r"^\s*uses:\s+[^\s@]+@([^\s#]+)",
+            workflow,
+            flags=re.MULTILINE,
+        )
+        self.assertTrue(refs, "workflow should use external actions")
+        for ref in refs:
+            with self.subTest(ref=ref):
+                self.assertRegex(ref, r"^[0-9a-f]{40}$")
+
+    def test_write_permission_is_limited_to_release_job(self):
+        workflow = _read(".github/workflows/release.yml")
+        self.assertRegex(workflow, r"(?m)^permissions:\s*\n\s+contents:\s+read\s*$")
+        build_job = workflow.split("\n  build-windows:")[1].split("\n  release:")[0]
+        release_job = workflow.split("\n  release:")[1]
+        self.assertNotIn("contents: write", build_job)
+        self.assertRegex(release_job, r"(?m)^\s+contents:\s+write\s*$")
+
+    def test_release_build_does_not_skip_tests(self):
+        workflow = _read(".github/workflows/release.yml")
+        self.assertNotIn("-SkipTests", workflow)
+        self.assertIn(
+            "run: pwsh -NoProfile -File tools/build_windows.ps1",
+            workflow,
+        )
+
     def test_it_uploads_the_asset_the_updater_looks_for(self):
         self.assertIn(updater.UPDATE_ASSET_SUFFIX,
                       _read(".github/workflows/release.yml"))
@@ -382,6 +410,13 @@ class WindowsToolingTests(unittest.TestCase):
                        "'--name', 'updater_cli", "UniversalAudioStudio.spec",
                        "_make_update_package.py", "installer_200.iss"):
             self.assertIn(needle, script)
+
+    def test_build_audits_pinned_runtime_dependencies(self):
+        self.assertRegex(_read("requirements-dev.txt"),
+                         r"(?m)^pip-audit==\d+\.\d+\.\d+$")
+        script = _read("tools/build_windows.ps1")
+        self.assertIn("Python dependency vulnerability audit", script)
+        self.assertIn("'-m', 'pip_audit', '-r', 'requirements.txt'", script)
 
     def test_helper_is_built_before_the_app(self):
         """UniversalAudioStudio.spec aborts without dist\\updater_cli.exe."""

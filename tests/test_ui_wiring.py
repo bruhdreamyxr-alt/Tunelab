@@ -3726,7 +3726,7 @@ class ScrollbarVisibilityTests(unittest.TestCase):
         if not _app_is_alive(type(self).app):
             type(self).app = _new_app()
         self.app = type(self).app
-        self.frame, self.bar, self.canvas = self._first_well("settings")
+        self.frame, self.bar, self.canvas = self._first_well("updates")
 
     def _first_well(self, page):
         self.app.show_frame(page)

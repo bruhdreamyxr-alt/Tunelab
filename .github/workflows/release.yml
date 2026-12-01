@@ -20,7 +20,7 @@ on:
       - 'v*'              # build + publish a Release on version tags
 
 permissions:
-  contents: write         # needed to attach files to a Release
+  contents: read
 
 env:
   # Exact patch version, deliberately - a bare '3.14' resolves to whatever patch
@@ -35,12 +35,12 @@ jobs:
 
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_WINDOWS }}
           cache: 'pip'
@@ -72,9 +72,7 @@ jobs:
         # large to commit), runs the test suite, builds updater_cli.exe, the
         # app, the self-update ZIP and the installer.
         shell: pwsh
-        run: |
-          $skip = if ("${{ github.ref }}" -match '^refs/tags/') { '-SkipTests' } else { '' }
-          pwsh -NoProfile -File tools/build_windows.ps1 $skip
+        run: pwsh -NoProfile -File tools/build_windows.ps1
 
       - name: Show what was produced
         shell: pwsh
@@ -83,7 +81,7 @@ jobs:
           Get-ChildItem mysetup*.exe | Select-Object @{n='MB';e={[math]::Round($_.Length/1MB,1)}}, Name | Format-Table -AutoSize
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: UniversalAudioStudio-Windows-build
           path: |
@@ -97,10 +95,12 @@ jobs:
     needs: [build-windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -108,7 +108,7 @@ jobs:
         # Only needed to read version.py. Without it the bare `python` command
         # does not reliably exist on ubuntu-latest, and this check - the last
         # step before publishing - would fail after a full build.
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_WINDOWS }}
           cache: 'pip'
@@ -128,7 +128,7 @@ jobs:
           echo "tag $TAG matches version.py $VERSION"
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: UniversalAudioStudio-Windows-build
           path: release-files
@@ -136,7 +136,7 @@ jobs:
       - name: List what will be published
         run: ls -lh release-files
       - name: Attach everything to a Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           files: release-files/**/*
           body_path: RELEASE_NOTES.md

@@ -117,6 +117,10 @@ if ($SkipDeps) {
     if (Test-Path (Join-Path $RepoRoot 'requirements-dev.txt')) {
         Invoke-Checked -FilePath $Python -Arguments @('-m', 'pip', 'install', '-r', 'requirements-dev.txt')
     }
+    Write-Step 'Python dependency vulnerability audit'
+    Invoke-Checked -FilePath $Python -Arguments @(
+        '-m', 'pip_audit', '-r', 'requirements.txt'
+    )
 }
 
 Write-Step '2/7 Bundled helper binaries'

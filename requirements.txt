@@ -5,7 +5,7 @@
 customtkinter==6.0.0
 darkdetect==0.8.0
 numpy==2.5.0
-pillow==12.3.0
+pillow==13.0.0
 soundfile==0.14.0          # bundles libsndfile
 sounddevice==0.5.6         # bundles PortAudio
 pedalboard==0.9.23
@@ -13,7 +13,7 @@ mutagen==1.48.1
 py-aep==0.18.1          # .aep converter tab (projects; .ffx presets convert without it)
 yt-dlp==2026.8.19
 curl_cffi==0.15.0
-certifi==2026.7.22
+certifi==2026.10.18
 
 # Build tooling only (not imported by the app).
 pyinstaller==6.22.2
