@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.10.1 — 2026-12-06
+
+### Improved
+- New pages slide over the current view, while Windows sidebar resizing avoids
+  repeated content reflow.
+- Queue, History, Studio, and settings pages reveal only after the navigation
+  shell has selected them.
+- Downloader search, queue controls, tag editing, and startup behavior are
+  more reliable.
+
+### Fixed
+- Prevented page builders from exposing incomplete views during navigation.
+- Corrected a cross-platform AEP picker test to use host-native paths.
+
 ## 2.10.0 — 2026-11-06
 
 ### Added

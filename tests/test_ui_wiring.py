@@ -399,10 +399,8 @@ class PasteAnywhereTests(unittest.TestCase):
     def test_aep_picker_accepts_multiple_projects(self):
         app = self.app
         app.show_frame("aep")
-        paths = (
-            r"C:\Temp\first.aep",
-            r"C:\Temp\second.ffx",
-        )
+        paths = tuple(os.path.join(tempfile.gettempdir(), name)
+                      for name in ("first.aep", "second.ffx"))
         with mock.patch(
                 "ui_widgets.filedialog.askopenfilenames",
                 return_value=paths), \
@@ -612,18 +610,36 @@ class CloseWhileDownloadingTests(unittest.TestCase):
 
 
 class PageSwitchPaintTests(unittest.TestCase):
-    """No forced repaint while the transparent pages are stacked."""
+    """Keep the incoming card opaque over the outgoing page while it moves."""
 
-    def test_forced_repaint_happens_only_after_the_unmap(self):
+    def test_lazy_page_builders_leave_visibility_to_the_navigation_shell(self):
+        for builder, frame in (
+                ("build_queue_view", "tab_queue"),
+                ("build_history_view", "tab_history"),
+                ("build_studio_view", "tab_studio"),
+                ("build_customization_view", "tab_customization"),
+                ("build_performance_view", "tab_performance"),
+                ("build_updates_view", "tab_updates")):
+            with self.subTest(builder=builder):
+                self.assertNotIn(
+                    f"self.{frame}.place(",
+                    _method_source(builder),
+                    "show_frame must be the only code that reveals a page",
+                )
+        aep_widgets = (_REPO / "ui_widgets.py").read_text(encoding="utf-8")
+        self.assertNotIn("self.tab_aep.place(", aep_widgets)
+
+    def test_sliding_page_is_raised_before_the_old_page_is_unmapped(self):
         body = _method_source("show_frame")
-        unmap = body.index("f.place_forget()")
-        repaint = body.index("self.update_idletasks()")
-        self.assertLess(
-            unmap, repaint,
-            "show_frame forces a repaint between mapping the new page and "
-            "unmapping the old ones; that paints one frame with both pages "
-            "overlapping (the 'clipping through each other' flash).",
-        )
+        self.assertIn("target.lift()", body)
+        self.assertIn("slide_over(", body)
+        self.assertIn("_complete_page_transition", body)
+        self.assertLess(body.index("slide_over("),
+                        body.index("self.update_idletasks()"))
+        self.assertIn("finish_slide_over",
+                      _method_source("_finish_page_transition"))
+        self.assertIn("place_forget",
+                      _method_source("_complete_page_transition"))
 
 
 class QueueRefreshTests(unittest.TestCase):
@@ -1850,9 +1866,13 @@ class SidebarRailTests(unittest.TestCase):
 
     def test_page_transitions_respect_the_navigation_motion_preference(self):
         body = _method_source("show_frame")
-        self.assertIn("slide_in(", body)
+        self.assertIn("slide_over(", body)
         self.assertIn("nav_anim_enabled", body)
         self.assertIn("nav_anim_speed", body)
+
+    def test_sidebar_width_animation_is_skipped_on_windows(self):
+        body = _method_source("_animate_sidebar")
+        self.assertIn('sys.platform == "win32"', body)
 
     def test_nothing_but_the_width_helper_touches_the_footer_word(self):
         for name in ("toggle_sidebar", "_sb_peek_open", "_sb_pointer_update"):
@@ -2343,6 +2363,16 @@ class RailKeyboardTests(unittest.TestCase):
                 "history": app.tab_history,
             }[route]
             self.assertEqual(selected.winfo_manager(), "place")
+            app._finish_page_transition({
+                "downloader": app.tab_downloads,
+                "queue": app.tab_queue,
+                "history": app.tab_history,
+                "studio": app.tab_studio,
+                "aep": app.tab_aep,
+                "settings": app.tab_customization,
+                "performance": app.tab_performance,
+                "updates": app.tab_updates,
+            })
             for other in ("downloader", "queue", "history"):
                 if other != route:
                     other_root = {
@@ -2351,6 +2381,38 @@ class RailKeyboardTests(unittest.TestCase):
                         "history": app.tab_history,
                     }[other]
                     self.assertEqual(other_root.winfo_manager(), "")
+
+    def test_page_transition_keeps_the_outgoing_card_under_the_incoming_one(self):
+        app = self.app
+        pages = {
+            "downloader": app.tab_downloads,
+            "queue": app.tab_queue,
+            "history": app.tab_history,
+            "studio": app.tab_studio,
+            "aep": app.tab_aep,
+            "settings": app.tab_customization,
+            "performance": app.tab_performance,
+            "updates": app.tab_updates,
+        }
+        previous_animation = app.nav_anim_enabled
+        try:
+            app.nav_anim_enabled = True
+            app.show_frame("downloader")
+            app._finish_page_transition(pages)
+            app.update_idletasks()
+
+            app.show_frame("queue")
+            self.assertIs(app._page_transition_target, app.tab_queue)
+            self.assertEqual(app.tab_queue.winfo_manager(), "place")
+            self.assertEqual(app.tab_downloads.winfo_manager(), "place")
+
+            app._finish_page_transition(pages)
+            self.assertEqual(app.tab_queue.place_info()["x"], "0")
+            self.assertEqual(app.tab_queue.winfo_manager(), "place")
+            self.assertEqual(app.tab_downloads.winfo_manager(), "")
+        finally:
+            app._finish_page_transition(pages)
+            app.nav_anim_enabled = previous_animation
 
     def test_a_row_answers_enter_and_space_by_switching_page(self):
         app = self.app

@@ -2,9 +2,11 @@
 
 ## Current status
 
-The worktree is stable and all changes remain uncommitted. No branch was
-created because the repository already contained unrelated in-progress work.
-Do not reset or discard existing changes.
+The 2.10.1 release changes are prepared in the working tree on `main`; they are
+not yet committed or pushed. `main` currently matches `origin/main` at
+`21083be`. The latest Ubuntu CI failure was traced to a test fixture using
+Windows-only path literals; the fixture now uses the host's temporary
+directory, but remote CI still needs to verify the fix after push.
 
 ## Completed work
 
@@ -41,6 +43,36 @@ Do not reset or discard existing changes.
   preserved.
 - Added tests for eventual discovery and the bounded timeout.
 
+### Smooth page transitions without exposing redraw gaps
+
+- Incoming page cards now slide over the still-visible outgoing card instead
+  of entering over an empty/transparent strip. The outgoing page is removed
+  only after the animation completes.
+- Rapid navigation cancels and settles an in-flight transition before starting
+  the next one, preventing stale callbacks or partially placed pages.
+- Windows sidebar resizing snaps to its final width rather than repeatedly
+  reflowing the main content area; page slides and the navigation indicator
+  remain enabled by the existing preference.
+- Fixed a separate visibility leak: lazy page builders had been placing their
+  own top-level frames while they were still being built, bypassing the
+  navigation shell. Page visibility is now controlled only by `show_frame`.
+- Added focused motion-helper tests and wiring guards for page stacking,
+  builder visibility, and Windows sidebar behavior.
+- The installed UI remained visually stable during observation, but the
+  available UI interaction did not successfully switch pages, so the flicker
+  itself was not reproduced. A live UI regression test verifies the outgoing
+  page remains mapped under the incoming card until the transition is settled;
+  visual confirmation against a rebuilt app remains useful.
+
+### Release preparation
+
+- Bumped `version.py` to `2.10.1` and updated the changelog and release notes
+  for the improvements since `v2.10.0`.
+- Made the multi-file AEP picker test use host-native paths, correcting its
+  basename assertion on Ubuntu without changing application behavior.
+- Updated the release-pipeline test to validate the current release-note title.
+- The complete local unittest suite passes: **652 tests**.
+
 ## Verification
 
 - `python -m pytest -q`: **646 passed, 38 subtests passed** after the startup
@@ -59,19 +91,25 @@ Do not reset or discard existing changes.
   reported.
 - `pyflakes` was not available in the active Python environment
   (`No module named pyflakes`); no package was installed.
+- `python -m unittest discover -s tests -p test_ui_motion.py`: **7 tests
+  passed** for incoming-page motion and cancellation.
+- `python -m unittest discover -s tests -p test_ui_wiring.py`: **318 tests
+  passed**, including a live UI test for the page-over-page transition.
+- `python -m unittest discover -s tests`: **652 tests passed**.
+- `python -m py_compile ui.py ui_motion.py pages\history.py pages\queue.py
+  tests\test_ui_motion.py tests\test_ui_wiring.py` and `git diff --check`:
+  passed.
 
 ## Remaining work / resume point
 
-1. Review the silent callback/snapshot exception paths in `download_queue.py`
-   (`_notify` and `_snapshot`) and their worker consequences before deciding
-   whether to log or propagate failures.
-2. Triage existing Pylance diagnostics only after checking the actual
-   CustomTkinter signatures and runtime behavior; do not change slider values
-   merely to silence a type warning.
-3. Keep the queue/tag-editor flow and all prior work intact. Re-run the focused
-   tests and full suite after additional behavior changes.
-4. Update this file with new changes, verification, remaining issues, and the
-   exact next resume point before pausing again.
+1. Commit and push the verified release changes on `main`.
+2. Verify the cross-platform test fix in GitHub Actions before tagging.
+3. Push `v2.10.1`, monitor the release workflow, and verify the published
+   installer and updater ZIP.
+4. If the flicker persists after installing the release, capture a transition
+   and investigate any remaining non-motion redraw paths.
+5. After release, review the independent `download_queue.py` callback/snapshot
+   error paths and existing Pylance diagnostics as future improvements.
 
 ## Modified and added files
 
@@ -87,7 +125,11 @@ Do not reset or discard existing changes.
 - `tests/test_main.py` (new)
 - `tests/test_ui_motion.py` (new)
 - `tests/test_ui_wiring.py`
+- `tests/test_release_pipeline.py`
 - `ui.py`
 - `ui_motion.py`
 - `ui_widgets.py`
+- `version.py`
+- `CHANGELOG.md`
+- `RELEASE_NOTES.md`
 - `AUTONOMOUS_PROGRESS.md` (this file)

@@ -211,7 +211,6 @@ class HistoryPageMixin:
             text_color=_sec,
         )
         self._history_loading_label.pack(pady=30)
-        self.tab_history.place(relx=0, rely=0, relwidth=1, relheight=1)
 
     def _schedule_history_search(self):
         """Debounce the history search: refresh 150ms after the last keystroke."""

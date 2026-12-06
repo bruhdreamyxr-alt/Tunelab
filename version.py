@@ -38,4 +38,7 @@
 # targets, clearer queue/history states, a redesigned update banner, and
 # lighter downloader startup through lazy HTTP imports.
 
-__version__ = "2.10.0"
+# 2.10.1 adds smoother page transitions, prevents lazy pages from flashing
+# while they build, and improves queue/tag editing and Windows startup behavior.
+
+__version__ = "2.10.1"

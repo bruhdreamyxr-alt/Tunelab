@@ -1,6 +1,14 @@
 import unittest
 
-from ui_motion import slide_in
+from ui_motion import finish_slide_over, slide_in, slide_over
+
+
+class FakeHost:
+    def __init__(self, width=100):
+        self.width = width
+
+    def winfo_width(self):
+        return self.width
 
 
 class FakePlacedWidget:
@@ -8,6 +16,9 @@ class FakePlacedWidget:
         self.x = x
         self.manager = manager
         self.callbacks = []
+        self.master = FakeHost()
+        self.cancelled = []
+        self._after_serial = 0
 
     def winfo_manager(self):
         return self.manager
@@ -20,6 +31,11 @@ class FakePlacedWidget:
 
     def after(self, delay, callback):
         self.callbacks.append((delay, callback))
+        self._after_serial += 1
+        return self._after_serial
+
+    def after_cancel(self, after_id):
+        self.cancelled.append(after_id)
 
     def run_next(self):
         _, callback = self.callbacks.pop(0)
@@ -67,3 +83,45 @@ class SlideInTests(unittest.TestCase):
             slide_in(FakePlacedWidget(), steps=0)
         with self.assertRaises(ValueError):
             slide_in(FakePlacedWidget(), delay=-1)
+
+
+class SlideOverTests(unittest.TestCase):
+    def test_slides_in_over_the_existing_page_and_finishes(self):
+        widget = FakePlacedWidget()
+        completed = []
+
+        self.assertTrue(slide_over(
+            widget, steps=2, delay=5,
+            on_complete=lambda: completed.append(True)))
+        self.assertEqual(widget.x, 100)
+        self.assertEqual(widget.callbacks[0][0], 5)
+
+        widget.run_next()
+        self.assertGreater(widget.x, 0)
+        self.assertLess(widget.x, 100)
+        widget.run_next()
+
+        self.assertEqual(widget.x, 0)
+        self.assertFalse(widget._slide_over_active)
+        self.assertEqual(completed, [True])
+
+    def test_finishing_a_transition_cancels_stale_steps(self):
+        widget = FakePlacedWidget()
+        slide_over(widget, steps=2, delay=5)
+        stale_callback = widget.callbacks.pop(0)[1]
+        pending_id = widget._slide_over_after_id
+
+        finish_slide_over(widget)
+        stale_callback()
+
+        self.assertEqual(widget.x, 0)
+        self.assertIn(pending_id, widget.cancelled)
+        self.assertFalse(widget._slide_over_active)
+
+    def test_unavailable_parent_size_skips_animation(self):
+        widget = FakePlacedWidget()
+        widget.master.width = 0
+
+        self.assertFalse(slide_over(widget))
+        self.assertEqual(widget.x, 0)
+        self.assertEqual(widget.callbacks, [])

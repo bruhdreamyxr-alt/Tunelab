@@ -1,25 +1,18 @@
-# TuneLab 2.10.0
+# TuneLab 2.10.1
 
-## What's new
+## Improvements
 
-- **Find tracks as you type.** Search YouTube or SoundCloud from the Downloader
-  page and choose a result, or continue pasting links as before.
-- **More After Effects targets.** Convert projects and animation presets for
-  After Effects 2020-2026. Known project-format incompatibilities are explained
-  before conversion; relabeling a project is not a full migration of newer
-  features.
-- **Clearer queue and history.** The empty queue offers a direct path to add a
-  link, queue actions reflect current selection, and History has more readable
-  sorting and empty states.
-- **A more useful update banner.** See the installed and available versions,
-  review release notes, and understand that installing restarts TuneLab.
-- **Lighter startup work.** Downloader HTTP support is loaded only when a
-  network request is needed.
+- **Smoother page changes.** The incoming page now slides over the current view;
+  lazy page builders no longer reveal partially built pages during navigation.
+- **Steadier Windows navigation.** Sidebar width changes no longer repeatedly
+  reflow the main content area.
+- **More reliable downloads.** Queue actions, tag editing, track discovery, and
+  startup handling have received reliability improvements.
+- **AEP workflow improvements.** Multi-file selection and clearer conversion
+  compatibility feedback are preserved for After Effects 2020-2026 targets.
 
-## Also improved
-
-Downloader progress and status, Studio controls, theme-aware selection states,
-and several settings layouts have been polished.
+These changes build on the 2.10.0 release's YouTube/SoundCloud search, update
+center, queue/history improvements, and lighter startup.
 
 ## Windows downloads
 

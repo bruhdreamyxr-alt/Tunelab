@@ -171,7 +171,7 @@ from ui_theme import (  # noqa: F401  (re-exported)
     contrast_failures,
     custom_palette,
 )
-from ui_motion import slide_in
+from ui_motion import finish_slide_over, slide_over
 
 # The queue's themed row container also moved out; imported (not aliased) so
 # ui._QueueRowList is this exact class even though the instantiation now
@@ -817,6 +817,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._build_sidebar()
         self._log_startup_phase("sidebar-built")
         self._nav_anim_after_id = None
+        self._page_transition_target = None
         self.after(200, self._position_nav_indicator_initial)
 
         # Apply saved runtime preferences to controls + visuals
@@ -2513,7 +2514,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.studio_progress_bar.set(0)
         self.studio_progress_bar.pack(
             pady=(0, 12), padx=16, fill="x")
-        self.tab_studio.place(relx=0, rely=0, relwidth=1, relheight=1)
 
     def load_studio_file(self):
         sel = filedialog.askopenfilename(title="Select File", filetypes=[("Audio Assets", "*.mp3 *.wav *.flac *.m4a")])
@@ -2641,9 +2641,15 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
         self.nav_anim_var = tk.BooleanVar(value=bool(self.nav_anim_enabled))
         self.nav_anim_chk = ctk.CTkCheckBox(
-            rail_card, text="Animate the accent pill and the rail's slide",
+            rail_card, text="Animate page changes and the navigation rail",
             variable=self.nav_anim_var, command=self._on_nav_anim_pref)
-        self.nav_anim_chk.pack(anchor="w", padx=16, pady=(0, 6))
+        self.nav_anim_chk.pack(anchor="w", padx=16, pady=(0, 2))
+        ctk.CTkLabel(
+            rail_card,
+            text="Pages slide over the current view; rail resizing stays instant on Windows.",
+            font=UITheme.F(11), text_color="#95a5a6", anchor="w",
+            wraplength=560, justify="left").pack(anchor="w", padx=16,
+                                                  pady=(0, 6))
 
         ctk.CTkLabel(rail_card, text="Transition speed · fewer frames is faster",
                      font=UITheme.F(12), anchor="w").pack(anchor="w", padx=16,
@@ -2657,8 +2663,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             rail_card, text=f"{int(self.nav_anim_speed)} frames",
             font=UITheme.F(10), text_color="#95a5a6", anchor="w")
         self.nav_anim_speed_lbl.pack(anchor="w", padx=16, pady=(0, 12))
-
-        self.tab_customization.place(relx=0, rely=0, relwidth=1, relheight=1)
 
     def _toggle_custom_theme_editor(self):
         if self.custom_theme_card.winfo_manager():
@@ -3046,14 +3050,31 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                                  exc_info=True)
                 return
 
-    def show_frame(self, name: str):
-        # Lazily built pages do not exist yet on first click.
-        self._ensure_page_built(name)
-        # Re-clicking the already-active nav button must not remap pages,
-        # force repaints, or restart animations — that churn was part of
-        # the residual black-flash on click-through.
-        if name == getattr(self, '_current_page', None):
+    def _finish_page_transition(self, pages):
+        target = getattr(self, "_page_transition_target", None)
+        if target is None:
             return
+        finish_slide_over(target)
+        self._page_transition_target = None
+        for frame in pages.values():
+            if frame is target:
+                continue
+            try:
+                frame.place_forget()
+            except Exception:
+                pass
+
+    def _complete_page_transition(self, target, others):
+        if target is not getattr(self, "_page_transition_target", None):
+            return
+        self._page_transition_target = None
+        for frame in others:
+            try:
+                frame.place_forget()
+            except Exception:
+                pass
+
+    def show_frame(self, name: str):
         page_titles = {
             'downloader': 'Downloads',
             'queue': 'Queue',
@@ -3064,8 +3085,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             'performance': 'Performance Settings',
             'updates': 'Update Center',
         }
-        self.title_lbl.configure(text=page_titles.get(name, ''))
-
         pages = {
             "downloader": self.tab_downloads,
             "queue": self.tab_queue,
@@ -3076,38 +3095,51 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             "performance": self.tab_performance,
             "updates": self.tab_updates,
         }
+        # Re-clicking the active page must not restart its transition.
+        if name == getattr(self, '_current_page', None):
+            return
+        self._finish_page_transition(pages)
+        # Lazy pages are built only after any previous transition is settled.
+        self._ensure_page_built(name)
+        self.title_lbl.configure(text=page_titles.get(name, ''))
+
         target = pages.get(name)
         others = [frame for frame in pages.values() if frame is not target]
+        previous = pages.get(getattr(self, "_current_page", None))
 
-        # Map the incoming page FIRST and unmap the remaining ones after.
-        # The old order (unmap everything, then map the target) briefly
-        # left nothing visible; if anything forced an intermediate repaint
-        # mid-switch (CustomTkinter's transparent-color detection does),
-        # that showed up as a one-frame black flash.
+        # Put the opaque incoming card above the current card and slide it over
+        # the old page. Keeping the old page mapped underneath avoids exposing
+        # the transparent content well between animation frames.
+        transition_started = False
         if target is not None:
             try:
-                target.place(relx=0, rely=0, relwidth=1, relheight=1)
-                if getattr(self, "nav_anim_enabled", True):
-                    slide_in(
+                target.place(relx=0, rely=0, relwidth=1, relheight=1, x=0, y=0)
+                can_animate = (
+                    getattr(self, "nav_anim_enabled", True)
+                    and previous is not None
+                    and previous is not target
+                    and previous.winfo_manager() == "place"
+                )
+                if can_animate:
+                    target.lift()
+                    self._page_transition_target = target
+                    transition_started = slide_over(
                         target,
-                        distance=8,
                         steps=max(1, int(getattr(self, "nav_anim_speed", 12))),
                         delay=12,
+                        on_complete=lambda: self._complete_page_transition(
+                            target, others),
                     )
+                    if not transition_started:
+                        self._page_transition_target = None
             except Exception:
-                pass
-        # Unmap the rest BEFORE any forced repaint. Forcing update_idletasks
-        # here (the old code did) painted one frame with every transparent
-        # page still stacked, so the outgoing page bled through the incoming
-        # one — the "widgets clipping through each other" seen on click.
-        # With no forced pass in between, Tk coalesces map + unmap and paints
-        # only the final state; the single idletasks after the unmap keeps
-        # layout resolved for the nav animation without exposing the stack.
-        for f in others:
-            try:
-                f.place_forget()
-            except Exception:
-                pass
+                self._page_transition_target = None
+        if not transition_started:
+            for frame in others:
+                try:
+                    frame.place_forget()
+                except Exception:
+                    pass
         try:
             self.update_idletasks()
         except Exception:
@@ -3614,6 +3646,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                     pass
 
             if (not getattr(self, 'nav_anim_enabled', True)
+                    or sys.platform == "win32"
                     or abs(target_w - start_w) < 1.5):
                 finish()
                 return

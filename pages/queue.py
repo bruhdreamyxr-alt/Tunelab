@@ -222,7 +222,6 @@ class QueuePageMixin:
         self.queue_empty_state.place(
             relx=0.5, rely=0.5, anchor="center")
 
-        self.tab_queue.place(relx=0, rely=0, relwidth=1, relheight=1)
         self._refresh_tag_target()
         self._init_queue_manager()
         self._update_queue_status()
