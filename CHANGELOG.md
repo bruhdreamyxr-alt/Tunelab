@@ -12,6 +12,8 @@
 
 ### Fixed
 - Prevented page builders from exposing incomplete views during navigation.
+- Kept global link pasting reliable while an outgoing page remains mapped
+  under an active page transition.
 - Corrected a cross-platform AEP picker test to use host-native paths.
 
 ## 2.10.0 — 2026-11-06

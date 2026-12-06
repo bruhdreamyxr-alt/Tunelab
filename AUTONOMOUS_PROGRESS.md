@@ -2,11 +2,11 @@
 
 ## Current status
 
-The 2.10.1 release changes are prepared in the working tree on `main`; they are
-not yet committed or pushed. `main` currently matches `origin/main` at
-`21083be`. The latest Ubuntu CI failure was traced to a test fixture using
-Windows-only path literals; the fixture now uses the host's temporary
-directory, but remote CI still needs to verify the fix after push.
+The 2.10.1 release candidate is pushed on `main` at `b5228aa`. Its GitHub CI
+run failed on both Windows and Ubuntu because a focused input in the outgoing
+page remained mapped during the new slide transition and swallowed global
+paste. That behavior is fixed in the current worktree; the follow-up is not
+yet committed or pushed. No `v2.10.1` tag or release has been created.
 
 ## Completed work
 
@@ -71,6 +71,11 @@ directory, but remote CI still needs to verify the fix after push.
 - Made the multi-file AEP picker test use host-native paths, correcting its
   basename assertion on Ubuntu without changing application behavior.
 - Updated the release-pipeline test to validate the current release-note title.
+- Fixed global link pasting during transitions by recognizing whether a
+  focused input belongs to the selected page, rather than treating any mapped
+  input on the outgoing page as active.
+- Added a regression test for a focused URL field remaining mapped under the
+  incoming page.
 - The complete local unittest suite passes: **652 tests**.
 
 ## Verification
@@ -96,14 +101,16 @@ directory, but remote CI still needs to verify the fix after push.
 - `python -m unittest discover -s tests -p test_ui_wiring.py`: **318 tests
   passed**, including a live UI test for the page-over-page transition.
 - `python -m unittest discover -s tests`: **652 tests passed**.
+- `python -m unittest tests.test_ui_wiring.PasteAnywhereTests`: **15 tests
+  passed** after the transition-focus fix.
 - `python -m py_compile ui.py ui_motion.py pages\history.py pages\queue.py
   tests\test_ui_motion.py tests\test_ui_wiring.py` and `git diff --check`:
   passed.
 
 ## Remaining work / resume point
 
-1. Commit and push the verified release changes on `main`.
-2. Verify the cross-platform test fix in GitHub Actions before tagging.
+1. Commit and push the paste-transition follow-up.
+2. Verify both operating-system jobs in GitHub Actions before tagging.
 3. Push `v2.10.1`, monitor the release workflow, and verify the published
    installer and updater ZIP.
 4. If the flicker persists after installing the release, capture a transition

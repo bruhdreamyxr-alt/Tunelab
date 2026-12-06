@@ -301,7 +301,12 @@ class PasteAnywhereTests(unittest.TestCase):
         app = self.app
         app.show_frame("studio")
         app.update_idletasks()
-        self.assertEqual(app._paste_url_anywhere(), "break")
+        # An outgoing page can remain mapped underneath the slide animation.
+        # Its focused field must not swallow a paste intended for the new page.
+        with mock.patch.object(app, "focus_get", return_value=app.url_entry), \
+                mock.patch.object(app.url_entry, "winfo_ismapped",
+                                  return_value=True):
+            self.assertEqual(app._paste_url_anywhere(), "break")
         self.assertEqual(app.url_entry.get(), "https://soundcloud.com/x/mary")
         # And it brings the user to the box that took it.
         self.assertEqual(app._current_page, "downloader")

@@ -1494,7 +1494,23 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             focus = None
         if isinstance(focus, (ctk.CTkEntry, ctk.CTkTextbox, tk.Entry, tk.Text)):
             try:
-                if focus.winfo_ismapped():
+                active_page = {
+                    "downloader": self.tab_downloads,
+                    "queue": self.tab_queue,
+                    "history": self.tab_history,
+                    "studio": self.tab_studio,
+                    "aep": self.tab_aep,
+                    "settings": self.tab_customization,
+                    "performance": self.tab_performance,
+                    "updates": self.tab_updates,
+                }.get(getattr(self, "_current_page", None))
+                focused_page = focus
+                while (focused_page is not None
+                       and focused_page is not active_page):
+                    focused_page = getattr(focused_page, "master", None)
+                if (focus.winfo_ismapped()
+                        and active_page is not None
+                        and focused_page is active_page):
                     return None
             except Exception:
                 return None

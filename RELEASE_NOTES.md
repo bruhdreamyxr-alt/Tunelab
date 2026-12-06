@@ -3,7 +3,8 @@
 ## Improvements
 
 - **Smoother page changes.** The incoming page now slides over the current view;
-  lazy page builders no longer reveal partially built pages during navigation.
+  lazy page builders no longer reveal partially built pages, and Ctrl+V keeps
+  targeting the downloader during navigation.
 - **Steadier Windows navigation.** Sidebar width changes no longer repeatedly
   reflow the main content area.
 - **More reliable downloads.** Queue actions, tag editing, track discovery, and
