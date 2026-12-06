@@ -2,11 +2,10 @@
 
 ## Current status
 
-The 2.10.1 release candidate is pushed on `main` at `b5228aa`. Its GitHub CI
-run failed on both Windows and Ubuntu because a focused input in the outgoing
-page remained mapped during the new slide transition and swallowed global
-paste. That behavior is fixed in the current worktree; the follow-up is not
-yet committed or pushed. No `v2.10.1` tag or release has been created.
+TuneLab `v2.10.1` is published. The release tag points to `2be732f`; the
+cross-platform test workflow and Windows build/release workflow both passed.
+GitHub published the installer and in-app updater ZIP. The latest local change
+was verified on Windows with the complete unittest suite and UI audits.
 
 ## Completed work
 
@@ -106,17 +105,20 @@ yet committed or pushed. No `v2.10.1` tag or release has been created.
 - `python -m py_compile ui.py ui_motion.py pages\history.py pages\queue.py
   tests\test_ui_motion.py tests\test_ui_wiring.py` and `git diff --check`:
   passed.
+- GitHub Actions run `47665116569`: **passed** on Windows and Ubuntu, including
+  tests, UI probes, and contrast checks.
+- GitHub Actions run `47665368468`: **passed**, built the Windows installer and
+  updater ZIP, and published release `v2.10.1`.
+- Verified published assets: `mysetup2101.exe` and
+  `UniversalAudioStudio_2.10.1_update.zip`.
 
 ## Remaining work / resume point
 
-1. Commit and push the paste-transition follow-up.
-2. Verify both operating-system jobs in GitHub Actions before tagging.
-3. Push `v2.10.1`, monitor the release workflow, and verify the published
-   installer and updater ZIP.
-4. If the flicker persists after installing the release, capture a transition
-   and investigate any remaining non-motion redraw paths.
-5. After release, review the independent `download_queue.py` callback/snapshot
-   error paths and existing Pylance diagnostics as future improvements.
+1. If page flicker persists after installing the release, capture the affected
+   transition and investigate any remaining non-motion redraw paths; a visual
+   reproduction was not available during this session.
+2. As future, independent maintenance, review `download_queue.py` callback /
+   snapshot error paths and existing Pylance diagnostics.
 
 ## Modified and added files
 
