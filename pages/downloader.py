@@ -7,7 +7,6 @@ handlers and builders move here in later steps.
 
 import logging
 import os
-import threading
 from tkinter import filedialog
 from typing import Any
 
@@ -32,6 +31,7 @@ class DownloaderPageMixin:
     _prefs: Any
     _progress_row: Any
     _queue_manager: Any
+    _status_pill: Any
     _split_input_urls: Any
     _track_search_after: Any
     _track_search_generation: Any
@@ -205,7 +205,7 @@ class DownloaderPageMixin:
 
     def set_download_buttons_state(self, enabled: bool):
         state = "normal" if enabled else "disabled"
-        label = "Download" if enabled else "Downloading..."
+        label = "Download now" if enabled else "Downloading..."
         self.after(0, lambda: self.btn_download.configure(state=state, text=label))
         cancel_state = "disabled" if enabled else "normal"
         try:
@@ -233,11 +233,20 @@ class DownloaderPageMixin:
         """Keep the one status line useful without echoing the entered source."""
         raw = self.url_entry.get().strip()
         if not raw:
-            status = "Paste a link or search a song to begin"
+            if not self._progress_row.winfo_manager():
+                self.update_dl_status("", "#95a5a6")
+            return
         else:
             status = ("Ready to add links to the queue."
                       if len(self._split_input_urls(raw)) > 1
                       else "Ready to download.")
+        if (not self._progress_row.winfo_manager()
+                and not self._status_pill.winfo_manager()):
+            self._status_pill.pack(
+                before=self.save_folder_lbl.master,
+                pady=(0, UITheme.RHYTHM),
+                padx=UITheme.PAD_X,
+            )
         if (not self._progress_row.winfo_manager()
                 and self.dl_status.cget("text") != status):
             self.update_dl_status(status, "#95a5a6")
@@ -289,6 +298,13 @@ class DownloaderPageMixin:
             450, lambda: self._start_track_search(
                 raw, generation, provider_key))
 
+    def _use_track_search_example(self, query: str):
+        """Put a sample discovery query in the input and start its search."""
+        self.url_entry.delete(0, "end")
+        self.url_entry.insert(0, query)
+        self.url_entry.focus_set()
+        self._on_url_changed()
+
     def _on_track_search_provider_change(self, _value=None):
         self._schedule_track_search()
 
@@ -315,9 +331,11 @@ class DownloaderPageMixin:
                              exc_info=True)
 
         try:
-            threading.Thread(
-                target=_search, daemon=True,
-                name=f"{provider}-track-search").start()
+            self._start_worker(
+                _search,
+                key=("track-search", id(self)),
+                replace=True,
+            )
         except Exception as exc:
             logger.exception("Could not start %s search suggestions", provider)
             self._show_track_search_results(
@@ -334,7 +352,7 @@ class DownloaderPageMixin:
         else:
             self.dl_search_results.pack_forget()
             self.dl_discovery_empty.pack(
-                fill="both", expand=True, pady=(2, 0))
+                fill="x", expand=False, pady=(2, 0))
 
     def _show_track_search_results(self, query, generation, provider,
                                    results, error):
@@ -439,6 +457,7 @@ class DownloaderPageMixin:
         self._last_dl_url = url
         self._last_dl_was_video = False
         self._last_downloaded_file = None
+        self._refresh_tag_target()
         self.set_download_buttons_state(False)
         self.progress_bar.set(0)
         self.update_dl_status("Downloading audio...", "#3498db")
@@ -472,6 +491,7 @@ class DownloaderPageMixin:
         self._last_dl_url = url
         self._last_dl_was_video = True
         self._last_downloaded_file = None
+        self._refresh_tag_target()
         self.set_download_buttons_state(False)
         self.progress_bar.set(0)
         self.update_dl_status("Downloading video...", "#27ae60")

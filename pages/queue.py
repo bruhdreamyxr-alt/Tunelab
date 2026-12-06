@@ -24,9 +24,11 @@ class QueuePageMixin:
     # checker can see them from here, the convention ui_widgets uses.
     _bump_completion_badge: Any
     _last_downloaded_file: Any
+    _open_tag_editor: Any
+    queue_primary_toolbar: Any
+    queue_secondary_toolbar: Any
     _refresh_tag_target: Any
     _set_nav_badge: Any
-    _sync_downloads_summary: Any
     _style_button: Any
     after: Any
     btn_edit_tags: Any
@@ -70,7 +72,6 @@ class QueuePageMixin:
         def _do():
             if status == "done":
                 self._last_downloaded_file = getattr(item, 'filepath', None) or self._last_downloaded_file
-                self.btn_edit_tags.configure(state="normal")
                 self._refresh_tag_target()
                 self.update_dl_status(f"Downloaded: {os.path.basename(str(item.filepath) if item.filepath else '')}", "#2ecc71")
                 self._bump_completion_badge()
@@ -137,6 +138,7 @@ class QueuePageMixin:
         # Clear Done). Up, Down, Retry, Cancel and Clear move to a secondary
         # row so the primary bar never overflows on narrow windows.
         queue_btn_row = ctk.CTkFrame(self.tab_queue, fg_color="transparent")
+        self.queue_primary_toolbar = queue_btn_row
         queue_btn_row.pack(side="bottom", fill="x", padx=UITheme.PAD_X, pady=(6, 8))
 
         self.btn_queue_start = ctk.CTkButton(
@@ -151,7 +153,21 @@ class QueuePageMixin:
         self.btn_queue_remove.pack(side="left", padx=3)
         self._style_button(self.btn_queue_remove, "danger", icon="trash")
 
+        self.tag_target_lbl = ctk.CTkLabel(
+            queue_btn_row, text="", font=UITheme.F(10),
+            text_color=pal.get("sub", "#95a5a6"), anchor="e",
+        )
+        self.tag_target_lbl.pack(side="right", padx=(6, 3))
+        setattr(self.tag_target_lbl, "_theme_roles", {"text_color": "sub"})
+        self.btn_edit_tags = ctk.CTkButton(
+            queue_btn_row, text="Edit tags", width=104, height=UITheme.H_CTRL,
+            state="disabled", command=self._open_tag_editor,
+        )
+        self.btn_edit_tags.pack(side="right", padx=3)
+        self._style_button(self.btn_edit_tags, "ghost", bordered=True)
+
         queue_btn_row2 = ctk.CTkFrame(self.tab_queue, fg_color="transparent")
+        self.queue_secondary_toolbar = queue_btn_row2
         queue_btn_row2.pack(side="bottom", fill="x", padx=UITheme.PAD_X, pady=(0, 14))
 
         self.btn_queue_select_all = ctk.CTkButton(
@@ -207,6 +223,9 @@ class QueuePageMixin:
             relx=0.5, rely=0.5, anchor="center")
 
         self.tab_queue.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self._refresh_tag_target()
+        self._init_queue_manager()
+        self._update_queue_status()
 
     @staticmethod
     def _queue_row_label(idx, item, active_idx):
@@ -281,6 +300,18 @@ class QueuePageMixin:
         overall = int((done / total) * 100) if total else 0
         running = bool(self._queue_manager and self._queue_manager.is_running)
         if total:
+            if not self.queue_secondary_toolbar.winfo_manager():
+                self.queue_secondary_toolbar.pack(
+                    side="bottom", fill="x", padx=UITheme.PAD_X,
+                    pady=(0, 14), before=self.queue_status.master)
+            if not self.queue_primary_toolbar.winfo_manager():
+                self.queue_primary_toolbar.pack(
+                    side="bottom", fill="x", padx=UITheme.PAD_X,
+                    pady=(6, 8), before=self.queue_secondary_toolbar)
+        else:
+            self.queue_primary_toolbar.pack_forget()
+            self.queue_secondary_toolbar.pack_forget()
+        if total:
             self.queue_empty_state.place_forget()
         else:
             self.queue_empty_state.place(
@@ -293,7 +324,6 @@ class QueuePageMixin:
         # reports work waiting for its turn (0 clears back to the "2" digit).
         self._set_nav_badge('queue', max(0, total - done))
         self._update_queue_controls()
-        self._sync_downloads_summary()
 
     def _update_queue_controls(self):
         """Enable queue actions only when their operation is available."""

@@ -6,13 +6,61 @@ import tempfile
 import threading
 import queue
 import logging
+import time
 import tkinter as tk
+from concurrent.futures import Future
 from tkinter import filedialog, messagebox
 from typing import TYPE_CHECKING, Any, Optional
 import sys
 import ctypes
 
 logger = logging.getLogger("universal_audio_studio.ui")
+
+
+class _BackgroundWorkerPool:
+    """Run background jobs on a small, lazily started set of daemon threads."""
+
+    def __init__(self, max_workers=4):
+        self._max_workers = max(1, int(max_workers))
+        self._tasks = queue.Queue()
+        self._threads = []
+        self._lock = threading.Lock()
+
+    @property
+    def worker_count(self):
+        return len(self._threads)
+
+    def submit(self, target):
+        future = Future()
+        self._tasks.put((future, target))
+        with self._lock:
+            while len(self._threads) < self._max_workers:
+                index = len(self._threads)
+                thread = threading.Thread(
+                    target=self._run,
+                    name=f"TuneLabWorker-{index + 1}",
+                    daemon=True,
+                )
+                self._threads.append(thread)
+                thread.start()
+        return future
+
+    def _run(self):
+        while True:
+            future, target = self._tasks.get()
+            try:
+                if future.set_running_or_notify_cancel():
+                    try:
+                        result = target()
+                    except BaseException as exc:
+                        future.set_exception(exc)
+                    else:
+                        future.set_result(result)
+            finally:
+                self._tasks.task_done()
+
+
+_BACKGROUND_WORKERS = _BackgroundWorkerPool()
 
 try:
     import customtkinter as ctk
@@ -123,6 +171,7 @@ from ui_theme import (  # noqa: F401  (re-exported)
     contrast_failures,
     custom_palette,
 )
+from ui_motion import slide_in
 
 # The queue's themed row container also moved out; imported (not aliased) so
 # ui._QueueRowList is this exact class even though the instantiation now
@@ -446,13 +495,19 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             pass
 
     def __init__(self):
+        self._startup_timing_started = (
+            time.perf_counter() if logger.isEnabledFor(logging.DEBUG) else None)
+        self._startup_timing_last = self._startup_timing_started
         # Thread-dispatch state must exist BEFORE super().__init__() so the
         # overridden after() (below) is safe even while CTk builds the widget.
         self._ui_closed = False
         self._ui_queue = queue.Queue()
         self._tk_main_thread = threading.current_thread()
+        self._worker_futures = {}
+        self._worker_lock = threading.Lock()
 
         super().__init__()
+        self._log_startup_phase("tk-created")
 
         # Start the main-thread poller that drains worker-queued UI callbacks.
         # It runs once the main loop gets control and keeps re-arming itself.
@@ -476,6 +531,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # -----------------
         self._pref_path = self._get_pref_path()
         self._prefs = self._load_prefs()
+        self._log_startup_phase("preferences-loaded")
 
         # Cache derived scales (recomputed on apply)
         self._font_scale = float(self._prefs.get("font_scale", 1.0) or 1.0)
@@ -654,50 +710,13 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         )
 
         self.tab_downloads = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        downloads_nav = ctk.CTkFrame(self.tab_downloads, fg_color="transparent")
-        downloads_nav.pack(fill="x", padx=UITheme.PAD_X, pady=(12, 8))
-        self._downloads_sections = {
-            "Download": "downloader",
-            "Queue": "queue",
-            "History": "history",
-        }
-        self.downloads_section_var = ctk.StringVar(value="Download")
-        self.downloads_section_tabs = ctk.CTkSegmentedButton(
-            downloads_nav,
-            values=list(self._downloads_sections),
-            variable=self.downloads_section_var,
-            command=lambda section: self.show_frame(
-                self._downloads_sections[section]),
-            height=UITheme.H_CTRL,
-        )
-        self.downloads_section_tabs.pack(side="left")
-        setattr(self.downloads_section_tabs, "_theme_roles",
-                {"selected_color": "accent",
-                 "selected_hover_color": "accent_hover",
-                 "unselected_color": "sidebar",
-                 "unselected_hover_color": "hover",
-                 "text_color": "text", "fg_color": "surface"})
-        self.downloads_summary_lbl = ctk.CTkLabel(
-            downloads_nav, text="Ready for a new download",
-            font=UITheme.F(11), anchor="e",
-            text_color=self._palette.get("sub", "#95a5a6"),
-        )
-        self.downloads_summary_lbl.pack(side="right", padx=(8, 0))
-        setattr(self.downloads_summary_lbl, "_theme_roles",
-                {"text_color": "sub"})
-        self.downloads_viewport = ctk.CTkFrame(
-            self.tab_downloads, fg_color="transparent")
-        self.downloads_viewport.pack(fill="both", expand=True)
-
         self.tab_downloader = ctk.CTkFrame(
-            self.downloads_viewport, fg_color="transparent")
+            self.tab_downloads, fg_color="transparent")
         self.tab_studio = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_customization = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_performance = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        self.tab_queue = ctk.CTkFrame(
-            self.downloads_viewport, fg_color="transparent")
-        self.tab_history = ctk.CTkFrame(
-            self.downloads_viewport, fg_color="transparent")
+        self.tab_queue = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        self.tab_history = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_updates = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         self.tab_aep = ctk.CTkFrame(self.content_frame, fg_color="transparent")
 
@@ -725,9 +744,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # hairline edge as the dialogs. They are stacked in one hole and
         # raised on switch, so they all need the identical shape or a switch
         # would flash a differently edged panel.
-        for _page in (self.tab_downloads, self.tab_studio, self.tab_aep,
-                      self.tab_customization, self.tab_performance,
-                      self.tab_updates):
+        for _page in (self.tab_downloads, self.tab_queue, self.tab_history,
+                      self.tab_studio, self.tab_aep, self.tab_customization,
+                      self.tab_performance, self.tab_updates):
             _page.configure(
                 fg_color=self._palette.get('surface', UITheme.SURFACE_BG),
                 corner_radius=UITheme.RADIUS_CARD,
@@ -736,7 +755,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             )
             setattr(_page, "_theme_roles",
                     {"fg_color": "surface", "border_color": "hover"})
-        for _view in (self.tab_downloader, self.tab_queue, self.tab_history):
+        for _view in (self.tab_downloader,):
             _view.configure(fg_color="transparent", corner_radius=0,
                             border_width=0)
 
@@ -763,6 +782,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._built_pages: set = set()
         self.build_downloader_view()
         self._built_pages.add('downloader')
+        self._log_startup_phase("downloader-built")
 
         # -----------------
         # Rail contents (brand, grouped nav rows, badge slots, footer toggle)
@@ -795,6 +815,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._start_worker(self._ytdlp_update_check_worker)
 
         self._build_sidebar()
+        self._log_startup_phase("sidebar-built")
         self._nav_anim_after_id = None
         self.after(200, self._position_nav_indicator_initial)
 
@@ -807,6 +828,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
         # Apply the saved color theme to every widget
         self.apply_color_theme(self._color_theme_name)
+        self._log_startup_phase("theme-applied")
         # Index the shell + downloader page into the theme registry: every
         # later switch replays only these entries instead of probing the tree.
         try:
@@ -821,7 +843,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.bind('<Control-v>', self._paste_url_anywhere)
         self.bind('<Control-V>', self._paste_url_anywhere)
 
-        # Quick nav keeps the three Downloads sections directly reachable.
+        # Quick nav keeps every primary page directly reachable.
         for _n, _page in enumerate(
             ("downloader", "queue", "history", "studio", "aep", "settings",
              "performance", "updates"),
@@ -850,6 +872,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # further window-state actions. Without this the app starts with a
         # hidden window: mainloop runs, no error, nothing on screen.
         self.update()
+        self._log_startup_phase("first-frame-rendered")
         # Keyboard order and the focus ring, once the window is actually on
         # screen. The list is built from the live tree and keeps only what is
         # mapped, so running it while the window was still withdrawn left the
@@ -861,8 +884,61 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # work without reaching for the mouse first.
         self.url_entry.focus_set()
 
-    def _start_worker(self, target):
-        threading.Thread(target=target, daemon=True).start()
+    def _log_startup_phase(self, phase):
+        started = self._startup_timing_started
+        if started is None:
+            return
+        now = time.perf_counter()
+        previous = self._startup_timing_last or started
+        logger.debug(
+            "Startup phase %s: %.3fs (%.3fs total)",
+            phase, now - previous, now - started,
+        )
+        self._startup_timing_last = now
+
+    def _start_worker(self, target, *, key=None, replace=False):
+        if self._ui_closed:
+            return None
+        previous = None
+        if key is not None:
+            with self._worker_lock:
+                previous = self._worker_futures.get(key)
+                if previous is not None and not previous.done():
+                    if not replace:
+                        return previous
+                else:
+                    previous = None
+        if previous is not None:
+            previous.cancel()
+
+        future = _BACKGROUND_WORKERS.submit(target)
+        if key is not None:
+            with self._worker_lock:
+                self._worker_futures[key] = future
+
+        def _finished(completed):
+            if key is not None:
+                with self._worker_lock:
+                    if self._worker_futures.get(key) is completed:
+                        self._worker_futures.pop(key, None)
+            if completed.cancelled():
+                return
+            error = completed.exception()
+            if error is None:
+                return
+            logger.error(
+                "Background task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+            if not self._ui_closed:
+                self.after(
+                    0, self.show_toast,
+                    "A background task failed. See the log for details.",
+                    "error",
+                )
+
+        future.add_done_callback(_finished)
+        return future
 
     def after(self, ms, func=None, *args, **kwargs):  # type: ignore[reportIncompatibleMethodOverride]
         """Thread-safe ``after``: worker threads never touch Tk directly.
@@ -921,7 +997,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             font=UITheme.F(18, "bold"), anchor="w",
         ).pack(fill="x")
         ctk.CTkLabel(
-            intro, text="Paste a link or search for a track to get started.",
+            intro, text="Paste a link to download, or search by song, artist, or mood.",
             font=UITheme.F(11), anchor="w",
             text_color=pal.get("sub", "#95a5a6"),
         ).pack(fill="x", pady=(2, 0))
@@ -932,7 +1008,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             corner_radius=UITheme.RADIUS_FIELD,
             border_width=2,
             border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-            placeholder_text="Paste URL (YouTube, SoundCloud, etc.) or search..."
+            placeholder_text="Paste a URL or search song, artist, or mood..."
         )
         setattr(self.url_entry, "_theme_roles", {"border_color": "hover"})
         self.url_entry.pack(pady=(14, 8),
@@ -995,13 +1071,13 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.btn_fmt_video.pack(side="left", padx=2, pady=2)
 
         self.btn_download = ctk.CTkButton(
-            action_row, text="Download", width=160, height=UITheme.H_LG,
+            action_row, text="Download now", width=160, height=UITheme.H_LG,
             cursor="hand2", command=self._download_current)
         self.btn_download.pack(side="left", padx=6, expand=True, fill="x")
         self._style_button(self.btn_download, "primary")
 
         self.btn_add_to_queue = ctk.CTkButton(
-            action_row, text="Add to Queue", width=140, height=UITheme.H_LG,
+            action_row, text="Add to queue", width=140, height=UITheme.H_LG,
             cursor="hand2", command=self._add_current_to_queue,
             fg_color=pal.get("surface", UITheme.SURFACE_BG) if (pal := getattr(self, "_palette", {}) or {}) else UITheme.SURFACE_BG,
             hover_color=pal.get("hover", UITheme.SIDEBAR_HOVER) if (pal := getattr(self, "_palette", {}) or {}) else UITheme.SIDEBAR_HOVER,
@@ -1080,6 +1156,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             fg_color=pill_bg,
         )
         self._status_pill.pack(pady=(0, UITheme.RHYTHM), padx=UITheme.PAD_X)
+        self._status_pill.pack_forget()
         setattr(self._status_pill, "_theme_roles", {"fg_color": "sidebar_active"})
         self._status_dot = ctk.CTkLabel(
             self._status_pill, text="●", font=UITheme.F(10),
@@ -1230,7 +1307,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                  "text_color": "text", "fg_color": "surface"})
         self.dl_context_hint = ctk.CTkLabel(
             self.dl_context_frame,
-            text="Search by track or artist, then choose a result to load its link.",
+            text="Search by title, artist, or mood; choose a result to load its link.",
             font=UITheme.F(11),
             text_color=pal.get("sub", "#95a5a6"),
             anchor="w", justify="left",
@@ -1248,20 +1325,45 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                 {"fg_color": "surface", "border_color": "hover"})
         empty_copy = ctk.CTkFrame(
             self.dl_discovery_empty, fg_color="transparent")
-        empty_copy.place(relx=0.5, rely=0.5, anchor="center")
+        empty_copy.pack(fill="x", padx=12, pady=12)
         ctk.CTkLabel(
-            empty_copy, text="Your search results will show here",
+            empty_copy, text="Try a quick search",
             font=UITheme.F(13, "bold"), anchor="center",
-        ).pack(padx=16, pady=(16, 4))
+        ).pack(fill="x", pady=(0, 8))
+        self.dl_search_examples = ctk.CTkFrame(
+            empty_copy, fg_color="transparent")
+        self.dl_search_examples.pack(anchor="center")
+        self.dl_search_example_buttons = []
+        example_queries = (
+            ("lofi beats", 94),
+            ("jazz for focus", 112),
+            ("ambient mix", 100),
+        )
+        for query, width in example_queries:
+            button = ctk.CTkButton(
+                self.dl_search_examples,
+                text=query,
+                width=width,
+                height=UITheme.H_SM,
+                corner_radius=UITheme.RADIUS_MD,
+                border_width=1,
+                border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
+                fg_color=pal.get("sidebar", UITheme.SIDEBAR_BG),
+                hover_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
+                text_color=pal.get("text", "#ecf0f1"),
+                command=lambda value=query: self._use_track_search_example(value),
+            )
+            button.pack(side="left", padx=3)
+            self.dl_search_example_buttons.append(button)
         empty_hint = ctk.CTkLabel(
             empty_copy,
-            text="Type a track or artist above to get started.",
-            font=UITheme.F(11), anchor="center",
+            text="Or type your own search above.",
+            font=UITheme.F(10), anchor="center",
             text_color=pal.get("sub", "#95a5a6"),
         )
-        empty_hint.pack(padx=16, pady=(0, 16))
+        empty_hint.pack(fill="x", pady=(8, 0))
         setattr(empty_hint, "_theme_roles", {"text_color": "sub"})
-        self.dl_discovery_empty.pack(fill="both", expand=True, pady=(2, 0))
+        self.dl_discovery_empty.pack(fill="x", expand=False, pady=(2, 0))
         self.dl_search_results = ctk.CTkFrame(
             self.dl_context_frame, fg_color="transparent")
         self._track_search_generation = 0
@@ -1899,17 +2001,21 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     def _tag_target_text(self) -> str:
         """What the caption under "Edit Tags" says, given what has been saved."""
         path = getattr(self, "_last_downloaded_file", None)
-        if not path:
-            return "Tags are edited here, after a download."
+        if not path or not os.path.isfile(path):
+            return ""
         name = os.path.basename(str(path))[:52]
-        return f"Editing tags in: {name}" if name else "Tags are edited here."
+        return f"Editing tags in: {name}" if name else ""
 
     def _refresh_tag_target(self) -> None:
-        """Point the tag caption at the file "Edit Tags" would actually open."""
-        try:
-            self.tag_target_lbl.configure(text=self._tag_target_text())
-        except Exception:
-            pass
+        """Enable tag editing only when its target exists and update its caption."""
+        path = getattr(self, "_last_downloaded_file", None)
+        available = bool(path and os.path.isfile(path))
+        button = getattr(self, "btn_edit_tags", None)
+        caption = getattr(self, "tag_target_lbl", None)
+        if button is not None:
+            button.configure(state="normal" if available else "disabled")
+        if caption is not None:
+            caption.configure(text=self._tag_target_text() if available else "")
 
     def _open_tag_editor(self):
         filepath = self._last_downloaded_file
@@ -2218,6 +2324,17 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             # download status — there is deliberately no second copy in the
             # header (a duplicate "Finished!" up there was just noise).
             try:
+                status_pill = self._status_pill
+                progress_row = self._progress_row
+                if text.strip() and not progress_row.winfo_manager():
+                    if not status_pill.winfo_manager():
+                        status_pill.pack(
+                            before=self.save_folder_lbl.master,
+                            pady=(0, UITheme.RHYTHM),
+                            padx=UITheme.PAD_X,
+                        )
+                elif not text.strip() and status_pill.winfo_manager():
+                    status_pill.pack_forget()
                 self.dl_status.configure(text=text, text_color=themed)
                 if role:
                     setattr(self.dl_status, "_theme_roles", {"text_color": role})
@@ -2937,12 +3054,10 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # the residual black-flash on click-through.
         if name == getattr(self, '_current_page', None):
             return
-        downloads_pages = {"downloader", "queue", "history"}
-        page_root = "downloader" if name in downloads_pages else name
         page_titles = {
             'downloader': 'Downloads',
-            'queue': 'Downloads',
-            'history': 'Downloads',
+            'queue': 'Queue',
+            'history': 'History',
             'studio': 'Slowed + Reverb Studio',
             'aep': 'AEP Version Converter',
             'settings': 'Appearance',
@@ -2951,27 +3066,17 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         }
         self.title_lbl.configure(text=page_titles.get(name, ''))
 
-        current_page = getattr(self, '_current_page', None)
-        current_root = ("downloader" if current_page in downloads_pages
-                        else current_page)
-        if current_root == page_root and name in downloads_pages:
-            self._show_downloads_section(name)
-            self._current_page = name
-            if name == "history":
-                self._refresh_history_view()
-            elif name == "queue":
-                self._refresh_queue_tab()
-            return
-
         pages = {
             "downloader": self.tab_downloads,
+            "queue": self.tab_queue,
+            "history": self.tab_history,
             "studio": self.tab_studio,
             "aep": self.tab_aep,
             "settings": self.tab_customization,
             "performance": self.tab_performance,
             "updates": self.tab_updates,
         }
-        target = pages.get(page_root)
+        target = pages.get(name)
         others = [frame for frame in pages.values() if frame is not target]
 
         # Map the incoming page FIRST and unmap the remaining ones after.
@@ -2982,6 +3087,13 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         if target is not None:
             try:
                 target.place(relx=0, rely=0, relwidth=1, relheight=1)
+                if getattr(self, "nav_anim_enabled", True):
+                    slide_in(
+                        target,
+                        distance=8,
+                        steps=max(1, int(getattr(self, "nav_anim_speed", 12))),
+                        delay=12,
+                    )
             except Exception:
                 pass
         # Unmap the rest BEFORE any forced repaint. Forcing update_idletasks
@@ -3000,52 +3112,21 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self.update_idletasks()
         except Exception:
             pass
-        if name in downloads_pages:
-            self._show_downloads_section(name)
-        btn = self.nav_buttons.get(page_root)
+        btn = self.nav_buttons.get(name)
         if btn is not None:
             try:
                 self._animate_nav_to(btn)
             except Exception:
                 pass
 
-        self._set_active_nav(page_root)
+        self._set_active_nav(name)
         self._current_page = name
 
         # Refresh dynamic tabs when they become visible
         if name == "history":
-            self._refresh_history_view()
+            self._refresh_history_async()
         elif name == "queue":
             self._refresh_queue_tab()
-
-    def _show_downloads_section(self, name: str):
-        """Raise one Downloads view while keeping its navigation in place."""
-        page_names = {
-            "downloader": "Download",
-            "queue": "Queue",
-            "history": "History",
-        }
-        selected = self._page_frames[name]
-        for view_name in ("downloader", "queue", "history"):
-            view = self._page_frames[view_name]
-            if view is not selected:
-                view.place_forget()
-        selected.place(relx=0, rely=0, relwidth=1, relheight=1)
-        self.downloads_section_tabs.set(page_names[name])
-        self._sync_downloads_summary()
-
-    def _sync_downloads_summary(self):
-        """Keep the Downloads overview in sync with queue and library counts."""
-        manager = getattr(self, "_queue_manager", None)
-        items = manager.items if manager else []
-        waiting = sum(item.status == "pending" for item in items)
-        active = sum(item.status == "active" for item in items)
-        completed = getattr(self, "_history_total", 0)
-        if not waiting and not active and not completed:
-            text = "Ready for a new download"
-        else:
-            text = f"{waiting} waiting · {active} downloading · {completed} done"
-        self.downloads_summary_lbl.configure(text=text)
 
     def _set_active_nav(self, active_name: str):
         # Skip entirely when nothing changed: a repaint redraws every row
@@ -3134,9 +3215,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     # -----------------
     # Collapsible sidebar
     # -----------------
-    # Downloads is one workspace with three in-page sections; creative tools
-    # and preferences remain distinct destinations.
-    _SB_GROUPS = (("WORKSPACE", ("downloader",)),
+    # Each major activity is a direct destination; the remaining groups are
+    # the tools and preferences used alongside them.
+    _SB_GROUPS = (("WORKSPACE", ("downloader", "queue", "history")),
                   ("CREATE", ("studio", "aep")),
                   ("PREFERENCES", ("settings", "performance", "updates")))
     # Shown in each row's right slot, mirroring the <Control-N> bindings.
@@ -3160,6 +3241,8 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # font gets to decide the size, weight and colour of.
         self._sb_items = {
             'downloader': ('download', 'Downloads'),
+            'queue': ('queue', 'Queue'),
+            'history': ('history', 'History'),
             'studio': ('studio', 'Studio'),
             'aep': ('aep', 'AEP Convert'),
             'settings': ('settings', 'Appearance'),

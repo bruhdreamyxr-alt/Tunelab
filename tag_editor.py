@@ -190,7 +190,11 @@ class TagEditorDialog(ctk.CTkToplevel):
 
 
     def _save(self):
-        if not HAS_MUTAGEN: return
+        if not HAS_MUTAGEN:
+            messagebox.showerror(
+                "Tag Editor", "Mutagen is required to edit audio tags.",
+                parent=self)
+            return
         ext = os.path.splitext(self.filepath)[1].lower()
         vals = {k: self._entries[k].get().strip() for k in self._entries}
         try:
@@ -218,13 +222,17 @@ class TagEditorDialog(ctk.CTkToplevel):
             else:
                 from mutagen import File as MF
                 audio = MF(self.filepath, easy=True)
-                if audio and audio.tags is not None:
-                    for k in ('title', 'artist', 'album', 'genre'):
-                        if vals[k]: audio.tags[k] = vals[k]
-                    if vals['year']: audio.tags['date'] = vals['year']
-                    audio.save()
+                if audio is None or audio.tags is None:
+                    raise ValueError("This file does not contain editable audio tags.")
+                for k in ('title', 'artist', 'album', 'genre'):
+                    if vals[k]: audio.tags[k] = vals[k]
+                if vals['year']: audio.tags['date'] = vals['year']
+                audio.save()
         except Exception as e:
-            logger.warning("TagEditor save error: %s", e)
+            logger.exception("TagEditor save failed")
+            messagebox.showerror(
+                "Tag Editor", f"Could not save tags:\n{e}", parent=self)
+            return
         if self.on_save: self.on_save()
         self.destroy()
 

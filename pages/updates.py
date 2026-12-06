@@ -141,8 +141,6 @@ class UpdatesPageMixin:
         if download_queue._update_check_done_today('app'):
             logger.debug("App update check already ran today; skipping")
             return
-        import threading
-
         def _runner():
             try:
                 import updater  # local module
@@ -166,10 +164,11 @@ class UpdatesPageMixin:
 
                 self.after(0, lambda: self._offer_startup_update(local_ver, release))
             except Exception:
-                # Never let a background update check crash the app on startup.
-                pass
+                logger.warning("Background app update check failed",
+                               exc_info=True)
 
-        threading.Thread(target=_runner, daemon=True).start()
+        self._start_worker(
+            _runner, key=("startup-app-update", id(self)))
 
 
     def _hide_update_banner(self) -> None:

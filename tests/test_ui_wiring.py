@@ -20,7 +20,9 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest import mock
 
@@ -383,16 +385,139 @@ class PasteAnywhereTests(unittest.TestCase):
         app.aep_progress.set(1.0)
         app.aep_src_lbl_version = "26.0x67"
         with mock.patch(
-                "ui_widgets.filedialog.askopenfilename",
-                return_value=r"C:\Temp\project.aep"), \
+                "ui_widgets.filedialog.askopenfilenames",
+                return_value=(r"C:\Temp\project.aep",)), \
                 mock.patch.object(app, "_start_worker"):
             app.browse_aep_file()
+        self.assertEqual(app.aep_src_paths, [r"C:\Temp\project.aep"])
         self.assertEqual(app.aep_progress.get(), 0.0)
         self.assertEqual(app.aep_src_lbl_version, "")
         self.assertEqual(app.aep_convert_btn.cget("state"), "normal")
-        app.aep_src_path = ""
-        app._refresh_aep_dest_label()
+        app.clear_aep_files()
         self.assertEqual(app.aep_convert_btn.cget("state"), "disabled")
+
+    def test_aep_picker_accepts_multiple_projects(self):
+        app = self.app
+        app.show_frame("aep")
+        paths = (
+            r"C:\Temp\first.aep",
+            r"C:\Temp\second.ffx",
+        )
+        with mock.patch(
+                "ui_widgets.filedialog.askopenfilenames",
+                return_value=paths), \
+                mock.patch.object(app, "_start_worker") as start_worker:
+            app.browse_aep_file()
+
+        self.assertEqual(app.aep_src_paths, list(paths))
+        self.assertEqual(app.aep_src_path, paths[0])
+        self.assertIn("2 files selected", app.aep_src_lbl.cget("text"))
+        self.assertIn("first.aep, second.ffx",
+                      app.aep_src_lbl.cget("text"))
+        self.assertEqual(app.aep_convert_btn.cget("text"), "Convert Files")
+        self.assertEqual(start_worker.call_args.kwargs["replace"], True)
+        app.clear_aep_files()
+
+    def test_aep_picker_accumulates_separate_file_selections(self):
+        app = self.app
+        app.show_frame("aep")
+        paths = (r"C:\Temp\first.aep", r"C:\Temp\second.ffx")
+        with mock.patch(
+                "ui_widgets.filedialog.askopenfilenames",
+                side_effect=[(paths[0],), (paths[1],)]) as picker, \
+                mock.patch.object(app, "_start_worker"):
+            app.browse_aep_file()
+            app.browse_aep_file()
+
+        self.assertEqual(app.aep_src_paths, list(paths))
+        self.assertTrue(picker.call_args.kwargs["multiple"])
+        self.assertIn("2 files selected", app.aep_src_lbl.cget("text"))
+        app.update_idletasks()
+        self.assertNotEqual(app.aep_clear_files_btn.winfo_manager(), "")
+        self.assertTrue(app.aep_clear_files_btn.winfo_ismapped())
+        self.assertIsNot(app.aep_clear_files_btn.master,
+                         app.aep_src_lbl.master)
+        app.clear_aep_files()
+
+    def test_aep_batch_conversion_reports_each_file(self):
+        import aep_convert
+
+        app = self.app
+        app.show_frame("aep")
+        paths = (r"C:\Temp\first.aep", r"C:\Temp\second.aep")
+        converted = {
+            "out_path": r"C:\Temp\first_AE2026.aep",
+            "year": 2026,
+        }
+        callbacks = []
+        with mock.patch(
+                "aep_convert.convert",
+                side_effect=[converted, aep_convert.AepError("unsupported")],
+        ) as convert, mock.patch.object(
+                app, "after",
+                side_effect=lambda _delay, callback: callbacks.append(callback),
+        ), mock.patch.object(app, "_aep_batch_convert_done") as finished:
+            app._aep_convert_worker(2026, paths)
+            for callback in callbacks:
+                callback()
+
+        self.assertEqual(
+            [call.args[0] for call in convert.call_args_list], list(paths))
+        finished.assert_called_once()
+        outcomes = finished.call_args.args[0]
+        self.assertEqual(len(outcomes), 2)
+        self.assertIn("result", outcomes[0])
+        self.assertEqual(outcomes[1]["error"], "unsupported")
+
+    def test_aep_batch_summary_identifies_successes_and_failures(self):
+        app = self.app
+        app.show_frame("aep")
+        paths = (r"C:\Temp\first.aep", r"C:\Temp\second.aep")
+        app.aep_src_paths = list(paths)
+        app.aep_src_path = paths[0]
+        app.aep_busy = True
+        app._aep_target_compatible = True
+        outcomes = [
+            {"src": paths[0],
+             "result": {"out_path": r"C:\Temp\first_AE2026.aep"}},
+            {"src": paths[1], "error": "Unsupported version"},
+        ]
+        with mock.patch.object(app, "_show_warning_dialog") as warning:
+            app._aep_batch_convert_done(outcomes, 2026)
+
+        self.assertIn("Converted 1 of 2 files", warning.call_args.args[1])
+        self.assertIn(paths[0], warning.call_args.kwargs["detail"])
+        self.assertIn("Unsupported version", warning.call_args.kwargs["detail"])
+        self.assertFalse(app.aep_busy)
+        self.assertEqual(app.aep_convert_btn.cget("text"), "Convert Files")
+        app.clear_aep_files()
+
+    def test_aep_batch_disables_targets_incompatible_with_any_selected_file(self):
+        app = self.app
+        app.show_frame("aep")
+        paths = (r"C:\Temp\new.aep", r"C:\Temp\legacy.aep")
+        previous = (
+            app.aep_src_paths, app.aep_src_path, app.aep_src_versions,
+            app._aep_versions_complete,
+        )
+        try:
+            app.aep_src_paths = list(paths)
+            app.aep_src_path = paths[0]
+            app._aep_versions_ready(
+                paths,
+                [(paths[0], "26.3x87"), (paths[1], "18.0x0")],
+                [],
+                app._aep_selection_generation,
+            )
+            self.assertTrue(all(
+                button.cget("state") == "disabled"
+                for _year, button in app.aep_year_buttons))
+            self.assertEqual(app.aep_convert_btn.cget("state"), "disabled")
+        finally:
+            (app.aep_src_paths, app.aep_src_path, app.aep_src_versions,
+             app._aep_versions_complete) = previous
+            app._update_aep_target_compatibility("")
+            app._refresh_aep_dest_label()
 
     def test_aep_conversion_refusal_is_shown_without_traceback(self):
         import aep_convert
@@ -401,16 +526,18 @@ class PasteAnywhereTests(unittest.TestCase):
         message = ("That conversion is not possible: cannot relabel an "
                    "After Effects 26 project as 18.")
         callbacks = []
+        app.aep_src_path = r"C:\Temp\project.aep"
+        app.aep_src_paths = [app.aep_src_path]
         with mock.patch("aep_convert.convert",
                         side_effect=aep_convert.AepError(message)), \
                 mock.patch.object(app, "after",
                                   side_effect=lambda _delay, callback:
                                   callbacks.append(callback)), \
                 mock.patch.object(app, "_aep_convert_failed") as failed:
-            app.aep_src_path = r"C:\Temp\project.aep"
             app._aep_convert_worker(2021)
             callbacks.pop()()
         failed.assert_called_once_with(message)
+        app.clear_aep_files()
 
     def test_studio_groups_the_workflow_and_updates_effect_values(self):
         app = self.app
@@ -518,6 +645,31 @@ class QueueRefreshTests(unittest.TestCase):
         body = _method_source("_refresh_history_view")
         self.assertIn("_history_view_sig", body)
 
+    def test_history_navigation_reads_asynchronously(self):
+        body = _method_source("show_frame")
+        self.assertIn('self._refresh_history_async()', body)
+        history = pathlib.Path(_REPO / "pages" / "history.py").read_text(
+            encoding="utf-8")
+        build = history[history.index("    def build_history_view"):
+                        history.index("    def _schedule_history_search")]
+        self.assertNotIn("_refresh_history_view()", build)
+        async_read = history[history.index("    def _refresh_history_async"):
+                              history.index("    def _add_history_entry")]
+        self.assertIn("self._start_worker(", async_read)
+        self.assertNotIn("threading.Thread", async_read)
+
+    def test_history_search_and_gallery_render_are_page_bounded(self):
+        body = _method_source("_refresh_history_view")
+        self.assertIn("history[start:start + page_size]", body)
+        self.assertIn("Page {self._history_page_index + 1} of {page_count}", body)
+        self.assertNotIn("Show all", body)
+
+    def test_startup_timing_is_debug_logged(self):
+        init = _method_source("__init__")
+        timing = _method_source("_log_startup_phase")
+        self.assertIn("logger.isEnabledFor(logging.DEBUG)", init)
+        self.assertIn('logger.debug(\n            "Startup phase %s:', timing)
+
 
     def test_empty_queue_shows_an_actionable_state(self):
         body = _method_source("_rebuild_queue_list")
@@ -531,6 +683,132 @@ class QueueRefreshTests(unittest.TestCase):
         body = _method_source("_queue_show_empty_placeholder")
         self.assertIn("self.queue_rows.delete(0, tk.END)", body)
         self.assertIn("self.queue_empty_state.place(", body)
+
+    def test_edit_tags_action_is_built_and_tracks_an_existing_download(self):
+        src = _source()
+        build = src[src.index("    def build_queue_view"):
+                    src.index("    def _queue_row_label")]
+        self.assertIn('text="Edit tags"', build)
+        self.assertIn("command=self._open_tag_editor", build)
+        self.assertIn("self._refresh_tag_target()", build)
+
+        refresh = _method_source("_refresh_tag_target")
+        self.assertIn("os.path.isfile(path)", refresh)
+        self.assertIn('button.configure(state="normal" if available else "disabled")',
+                      refresh)
+
+        complete = _method_source("_on_queue_item_complete")
+        self.assertIn("self._refresh_tag_target()", complete)
+        self.assertNotIn("self.btn_edit_tags.configure", complete)
+
+    @requires_ctk
+    def test_tag_target_disables_for_missing_files_and_enables_for_existing_files(self):
+        target = SimpleNamespace()
+        target.btn_edit_tags = mock.Mock()
+        target.tag_target_lbl = mock.Mock()
+        target._last_downloaded_file = None
+        target._tag_target_text = lambda: ui.UniversalAudioStudio._tag_target_text(target)
+
+        ui.UniversalAudioStudio._refresh_tag_target(target)
+        target.btn_edit_tags.configure.assert_called_once_with(state="disabled")
+        target.tag_target_lbl.configure.assert_called_once_with(text="")
+
+        with tempfile.NamedTemporaryFile() as downloaded_file:
+            target.btn_edit_tags.configure.reset_mock()
+            target.tag_target_lbl.configure.reset_mock()
+            target._last_downloaded_file = downloaded_file.name
+
+            ui.UniversalAudioStudio._refresh_tag_target(target)
+
+        target.btn_edit_tags.configure.assert_called_once_with(state="normal")
+        self.assertIn(
+            os.path.basename(downloaded_file.name),
+            target.tag_target_lbl.configure.call_args.kwargs["text"],
+        )
+
+    @requires_ctk
+    def test_tag_editor_does_not_report_success_when_file_has_no_editable_tags(self):
+        import tag_editor
+        mutagen_stub = SimpleNamespace(File=mock.Mock(return_value=None))
+        entries = {
+            key: SimpleNamespace(get=lambda: "")
+            for key in ("title", "artist", "album", "genre", "year")
+        }
+        dialog = SimpleNamespace(
+            filepath="track.m4a", _entries=entries, _cover_data=None,
+            on_save=mock.Mock(), destroy=mock.Mock(),
+        )
+        error_dialog = mock.Mock()
+
+        with mock.patch.object(tag_editor, "HAS_MUTAGEN", True), \
+                mock.patch.object(tag_editor, "messagebox",
+                                  SimpleNamespace(showerror=error_dialog)), \
+                mock.patch.dict(sys.modules, {"mutagen": mutagen_stub}):
+            tag_editor.TagEditorDialog._save(dialog)
+
+        dialog.on_save.assert_not_called()
+        dialog.destroy.assert_not_called()
+        error_dialog.assert_called_once()
+        self.assertIn("editable audio tags", error_dialog.call_args.args[1])
+
+
+@requires_ctk
+class BackgroundWorkerPoolTests(unittest.TestCase):
+    def test_pool_never_runs_more_than_its_worker_limit(self):
+        pool = ui._BackgroundWorkerPool(max_workers=2)
+        release = threading.Event()
+        both_started = threading.Event()
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+
+        def block():
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                if active == 2:
+                    both_started.set()
+            release.wait(5)
+            with lock:
+                active -= 1
+
+        futures = []
+        try:
+            futures = [pool.submit(block) for _ in range(6)]
+            self.assertTrue(both_started.wait(2))
+            with lock:
+                self.assertEqual(peak, 2)
+        finally:
+            release.set()
+        for future in futures:
+            future.result(timeout=5)
+        self.assertEqual(pool.worker_count, 2)
+
+    def test_replaceable_worker_keys_cancel_stale_queued_work(self):
+        app = SimpleNamespace(
+            _ui_closed=False,
+            _worker_futures={},
+            _worker_lock=threading.Lock(),
+            after=mock.MagicMock(),
+            show_toast=mock.MagicMock(),
+        )
+        first, second = Future(), Future()
+        pool = mock.MagicMock()
+        pool.submit.side_effect = [first, second]
+        with mock.patch.object(ui, "_BACKGROUND_WORKERS", pool):
+            start = ui.UniversalAudioStudio._start_worker
+            self.assertIs(
+                start(app, lambda: None, key="search"), first)
+            self.assertIs(
+                start(app, lambda: None, key="search"), first)
+            self.assertEqual(pool.submit.call_count, 1)
+            self.assertIs(
+                start(app, lambda: None, key="search", replace=True),
+                second,
+            )
+        self.assertTrue(first.cancelled())
+        self.assertEqual(pool.submit.call_count, 2)
 
 
 class ProgressTitleTests(unittest.TestCase):
@@ -1013,7 +1291,9 @@ class DownloaderSummaryTests(unittest.TestCase):
         sync = _method_source("_sync_download_status")
         self.assertIn("_split_input_urls(raw)", sync)
         self.assertIn("self.update_dl_status(status", sync)
-        self.assertNotIn("raw", sync[sync.index("self.update_dl_status"):])
+        self.assertNotIn(
+            "raw", sync[sync.index("self.update_dl_status(status"):])
+        self.assertIn('self.update_dl_status("", "#95a5a6")', sync)
         self.assertIn("_sync_download_status()", _method_source("_sync_clear_btn"))
 
     def test_idle_space_is_used_for_unboxed_search_guidance_and_results(self):
@@ -1041,7 +1321,7 @@ class DownloaderSummaryTests(unittest.TestCase):
         self.assertIn("self.url_entry.get().strip() != query", results)
         self.assertIn("provider != str(", results)
         self.assertIn('prefix = "scsearch"', _REPO.joinpath(
-            "downloader.py").read_text(encoding="utf-8"))
+            "download_search.py").read_text(encoding="utf-8"))
 
     def test_download_progress_replaces_the_context_area_temporarily(self):
         body = _method_source("_show_progress_row")
@@ -1071,6 +1351,33 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
         cls._startup_patch.stop()
         cls._patcher.stop()
         cls._tmpdir.cleanup()
+
+    def test_idle_actions_distinguish_immediate_download_from_queueing(self):
+        self.assertEqual(self.app.btn_download.cget("text"), "Download now")
+        self.assertEqual(self.app.btn_add_to_queue.cget("text"), "Add to queue")
+
+    def test_empty_discovery_offers_clickable_search_examples(self):
+        app = self.app
+        self.assertEqual(
+            [button.cget("text") for button in app.dl_search_example_buttons],
+            ["lofi beats", "jazz for focus", "ambient mix"],
+        )
+        with mock.patch.object(app, "_schedule_track_search") as schedule:
+            app.dl_search_example_buttons[0].invoke()
+        self.assertEqual(app.url_entry.get(), "lofi beats")
+        schedule.assert_called_once_with()
+
+    def test_idle_status_prompt_is_hidden_until_input_is_entered(self):
+        app = self.app
+        app.url_entry.delete(0, "end")
+        app._sync_download_status()
+        app.update()
+        self.assertFalse(app._status_pill.winfo_manager())
+
+        app.url_entry.insert(0, "https://example.com/audio")
+        app._on_url_changed()
+        app.update()
+        self.assertEqual(app._status_pill.winfo_manager(), "pack")
 
     def test_selecting_a_result_loads_its_url_and_returns_to_link_guidance(self):
         app = self.app
@@ -1541,6 +1848,12 @@ class SidebarRailTests(unittest.TestCase):
         self.assertNotIn("configure(font=", body)
         self.assertNotIn("anchor=", body)
 
+    def test_page_transitions_respect_the_navigation_motion_preference(self):
+        body = _method_source("show_frame")
+        self.assertIn("slide_in(", body)
+        self.assertIn("nav_anim_enabled", body)
+        self.assertIn("nav_anim_speed", body)
+
     def test_nothing_but_the_width_helper_touches_the_footer_word(self):
         for name in ("toggle_sidebar", "_sb_peek_open", "_sb_pointer_update"):
             self.assertNotIn(
@@ -2007,29 +2320,37 @@ class RailKeyboardTests(unittest.TestCase):
         first = self.app._focusables[0]
         self.assertEqual(getattr(first, "_nav_name", None), "downloader")
 
-    def test_download_views_share_one_workspace_and_keep_their_routes(self):
+    def test_download_queue_and_history_are_separate_sidebar_pages(self):
         app = self.app
         self.assertIs(app.tab_downloads.master, app.content_frame)
-        self.assertIs(app.tab_downloader.master, app.downloads_viewport)
-        self.assertIs(app.tab_queue.master, app.downloads_viewport)
-        self.assertIs(app.tab_history.master, app.downloads_viewport)
+        self.assertIs(app.tab_downloader.master, app.tab_downloads)
+        self.assertIs(app.tab_queue.master, app.content_frame)
+        self.assertIs(app.tab_history.master, app.content_frame)
+        self.assertFalse(hasattr(app, "downloads_section_tabs"))
 
-        for route, label in (("downloader", "Download"),
+        for route, title in (("downloader", "Downloads"),
                              ("queue", "Queue"),
                              ("history", "History")):
             app.show_frame(route)
             app.update_idletasks()
             self.assertEqual(app._current_page, route)
-            self.assertEqual(app.title_lbl.cget("text"), "Downloads")
-            self.assertEqual(app.downloads_section_var.get(), label)
-            self.assertEqual(app.nav_buttons["downloader"]._nav_name,
-                             "downloader")
-            self.assertEqual(app._active_nav_name, "downloader")
-            selected = app._page_frames[route]
+            self.assertEqual(app.title_lbl.cget("text"), title)
+            self.assertEqual(app.nav_buttons[route]._nav_name, route)
+            self.assertEqual(app._active_nav_name, route)
+            selected = {
+                "downloader": app.tab_downloads,
+                "queue": app.tab_queue,
+                "history": app.tab_history,
+            }[route]
             self.assertEqual(selected.winfo_manager(), "place")
             for other in ("downloader", "queue", "history"):
                 if other != route:
-                    self.assertEqual(app._page_frames[other].winfo_manager(), "")
+                    other_root = {
+                        "downloader": app.tab_downloads,
+                        "queue": app.tab_queue,
+                        "history": app.tab_history,
+                    }[other]
+                    self.assertEqual(other_root.winfo_manager(), "")
 
     def test_a_row_answers_enter_and_space_by_switching_page(self):
         app = self.app
@@ -2666,6 +2987,55 @@ class CustomThemeEditorTests(unittest.TestCase):
         self.app._set_history_sort("title")
         self.assertEqual(buttons["title"][1].cget("text"), "Title ↓")
 
+    def test_history_search_results_render_in_bounded_pages(self):
+        self.app._ensure_page_built("history")
+        old_view = self.app._prefs.get("history_view")
+        entries = [
+            {"url": f"https://example.com/{index}",
+             "title": f"Track {index:03d}", "status": "done"}
+            for index in range(7)
+        ]
+        try:
+            self.app._prefs["history_view"] = "list"
+            self.app.history_search_var.set("track")
+            with mock.patch.object(
+                    ui.HistoryPageMixin, "_HISTORY_PAGE_SIZE", 3), \
+                    mock.patch.object(
+                        self.app, "_history_view_pref", return_value="list"):
+                self.app._refresh_history_view(
+                    force=True, _entries=entries, _missing=0)
+                self.assertEqual(self.app._history_result_count, 7)
+                self.assertEqual(self.app._history_page_index, 0)
+                self.assertEqual(
+                    len(self.app._history_entries_frame.winfo_children()), 4)
+                pager = self.app._history_entries_frame.winfo_children()[0]
+                next_button = next(
+                    widget for widget in pager.winfo_children()
+                    if isinstance(widget, ctk.CTkButton)
+                    and widget.cget("text") == "Next")
+                next_button.invoke()
+                self.assertEqual(self.app._history_page_index, 1)
+                self.assertEqual(
+                    len(self.app._history_entries_frame.winfo_children()), 4)
+                pager = self.app._history_entries_frame.winfo_children()[0]
+                next_button = next(
+                    widget for widget in pager.winfo_children()
+                    if isinstance(widget, ctk.CTkButton)
+                    and widget.cget("text") == "Next")
+                next_button.invoke()
+                self.assertEqual(self.app._history_page_index, 2)
+                self.assertEqual(
+                    len(self.app._history_entries_frame.winfo_children()), 2)
+        finally:
+            if old_view is None:
+                self.app._prefs.pop("history_view", None)
+            else:
+                self.app._prefs["history_view"] = old_view
+            pending = getattr(self.app, "_history_search_after", None)
+            if pending:
+                self.app.after_cancel(pending)
+                self.app._history_search_after = None
+
     def test_history_empty_states_offer_the_relevant_next_action(self):
         self.app._ensure_page_built("history")
         try:
@@ -2735,6 +3105,8 @@ class CustomThemeEditorTests(unittest.TestCase):
             self.app._rebuild_queue_list()
             self.assertEqual(self.app.queue_rows.size(), 0)
             self.assertTrue(self.app.queue_empty_state.place_info())
+            self.assertFalse(self.app.queue_primary_toolbar.winfo_manager())
+            self.assertFalse(self.app.queue_secondary_toolbar.winfo_manager())
             for button in (
                     self.app.btn_queue_start, self.app.btn_queue_remove,
                     self.app.btn_queue_select_all, self.app.btn_queue_deselect_all,
@@ -2754,6 +3126,10 @@ class CustomThemeEditorTests(unittest.TestCase):
             self.app._rebuild_queue_list()
             self.assertEqual(self.app.queue_rows.size(), 1)
             self.assertFalse(self.app.queue_empty_state.place_info())
+            self.assertEqual(
+                self.app.queue_primary_toolbar.winfo_manager(), "pack")
+            self.assertEqual(
+                self.app.queue_secondary_toolbar.winfo_manager(), "pack")
             self.assertEqual(self.app.btn_queue_start.cget("state"), "normal")
             self.assertEqual(self.app.btn_queue_select_all.cget("state"), "normal")
             self.assertEqual(self.app.btn_queue_remove.cget("state"), "disabled")
@@ -2766,6 +3142,41 @@ class CustomThemeEditorTests(unittest.TestCase):
         finally:
             self.app._queue_manager = previous_manager
             self.app._rebuild_queue_list()
+
+    def test_missing_history_file_is_highlighted_with_a_recovery_hint(self):
+        self.app._ensure_page_built("history")
+        existing_rows = set(self.app._history_entries_frame.winfo_children())
+        with mock.patch("pages.history.os.path.exists", return_value=False):
+            self.app._add_history_entry(
+                0,
+                {
+                    "url": "https://example.com/track",
+                    "title": "Missing track",
+                    "status": "done",
+                    "filepath": "missing-track.mp3",
+                },
+            )
+        new_rows = [
+            row for row in self.app._history_entries_frame.winfo_children()
+            if row not in existing_rows
+        ]
+        self.assertEqual(len(new_rows), 1)
+        try:
+            meta = next(
+                label
+                for container in new_rows[0].winfo_children()
+                for label in container.winfo_children()
+                if isinstance(label, ctk.CTkLabel)
+                and "File missing" in label.cget("text")
+            )
+            self.assertIn("Re-download", meta.cget("text"))
+            self.assertEqual(meta._theme_roles, {"text_color": "danger"})
+            self.assertEqual(
+                meta.cget("text_color"),
+                self.app._palette["danger"],
+            )
+        finally:
+            new_rows[0].destroy()
 
     def test_format_toggle_uses_selected_palette_colors(self):
         old_theme = self.app._color_theme_name

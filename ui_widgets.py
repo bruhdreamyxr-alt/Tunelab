@@ -813,6 +813,10 @@ class UiSplitsMixin:
         widgets may only be touched on the main thread.
         """
         self.aep_src_path = ""
+        self.aep_src_paths = []
+        self.aep_src_versions = []
+        self._aep_selection_generation = 0
+        self._aep_versions_complete = False
         self.aep_src_lbl_version = ""
         self.aep_busy = False
         import aep_convert  # local module; py_aep itself remains optional
@@ -829,7 +833,7 @@ class UiSplitsMixin:
         src_help = ctk.CTkLabel(
             src_card,
             text="Select an After Effects project (.aep) or animation preset "
-                 "(.ffx).",
+                 "(.ffx). Add files in one or more selections.",
             font=UITheme.F(11), anchor="w", wraplength=640, justify="left",
             text_color=(getattr(self, "_palette", {}) or {}).get(
                 "sub", "#95a5a6"),
@@ -839,16 +843,27 @@ class UiSplitsMixin:
         row = ctk.CTkFrame(src_card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(0, 4))
         self.aep_src_lbl = ctk.CTkLabel(
-            row, text="No file selected",
+            row, text="No files selected",
             font=UITheme.F(12), anchor="w",
+            wraplength=440, justify="left",
             text_color=(getattr(self, "_palette", {}) or {}).get(
                 "sub", "#95a5a6"))
         setattr(self.aep_src_lbl, "_theme_roles", {"text_color": "sub"})
         self.aep_src_lbl.pack(side="left", fill="x", expand=True)
-        browse = ctk.CTkButton(row, text="Choose file", width=130,
+        file_actions = ctk.CTkFrame(src_card, fg_color="transparent")
+        file_actions.pack(fill="x", padx=16, pady=(2, 4))
+        browse = ctk.CTkButton(file_actions, text="Add files", width=100,
                                command=self.browse_aep_file)
-        browse.pack(side="right", padx=(10, 0))
+        self.aep_browse_btn = browse
+        browse.pack(side="right", padx=(6, 0))
         self._style_button(browse, "secondary")
+        clear = ctk.CTkButton(
+            file_actions, text="Clear selection", width=115, state="disabled",
+            command=self.clear_aep_files,
+        )
+        self.aep_clear_files_btn = clear
+        clear.pack(side="right", padx=(0, 6))
+        self._style_button(clear, "secondary")
         self.aep_src_ver_lbl = ctk.CTkLabel(
             src_card, text="The source version will be detected automatically.",
             font=UITheme.F(11), anchor="w", wraplength=640, justify="left",
@@ -944,57 +959,170 @@ class UiSplitsMixin:
         self.aep_progress.pack(fill="x", padx=16, pady=(0, 12))
         self.aep_progress.set(0.0)
 
+    def _aep_selected_paths(self):
+        paths = list(getattr(self, "aep_src_paths", []) or [])
+        if not paths and getattr(self, "aep_src_path", ""):
+            paths = [self.aep_src_path]
+        return paths
+
     def browse_aep_file(self):
-        """Pick a project or preset, then read the AE version that saved it."""
+        """Add one or more projects or presets, then inspect their versions."""
         start = getattr(self, "_prefs", {}).get("aep_last_dir", "") or ""
         if not (start and os.path.isdir(start)):
             start = os.path.expanduser("~")
-        sel = filedialog.askopenfilename(
-            title="Select After Effects Project or Preset",
+        selected = filedialog.askopenfilenames(
+            title="Add After Effects Projects or Presets",
             initialdir=start,
+            multiple=True,
             filetypes=[("After Effects files", "*.aep *.ffx"),
                        ("After Effects Project", "*.aep"),
                        ("After Effects Preset", "*.ffx"),
                        ("All files", "*.*")])
-        if not sel:
+        paths = list(selected)
+        if not paths:
             return
-        self.aep_src_path = sel
+        paths = self._merge_aep_paths(self._aep_selected_paths(), paths)
+        self.aep_src_paths = paths
+        self.aep_src_path = paths[0]
+        self.aep_clear_files_btn.configure(state="normal")
+        self.aep_src_versions = []
         self.aep_src_lbl_version = ""
+        self._aep_versions_complete = False
+        self._aep_selection_generation += 1
+        generation = self._aep_selection_generation
         self._update_aep_target_compatibility("")
         try:
-            self._set_pref("aep_last_dir", os.path.dirname(os.path.abspath(sel)))
+            self._set_pref(
+                "aep_last_dir",
+                os.path.dirname(os.path.abspath(paths[0])),
+            )
         except Exception:
             pass
-        self.aep_src_lbl.configure(text=os.path.basename(sel))
-        self.aep_src_ver_lbl.configure(text="Reading file version...")
+        if len(paths) == 1:
+            selected_label = os.path.basename(paths[0])
+            reading_label = "Reading file version..."
+        else:
+            names = [os.path.basename(path) for path in paths[:3]]
+            if len(paths) > len(names):
+                names.append(f"+ {len(paths) - len(names)} more")
+            selected_label = f"{len(paths)} files selected: " + ", ".join(names)
+            reading_label = f"Reading versions for {len(paths)} files..."
+        self.aep_src_lbl.configure(text=selected_label)
+        self.aep_src_ver_lbl.configure(text=reading_label)
         self.aep_progress.set(0.0)
         self._refresh_aep_dest_label()
-        self._start_worker(self._aep_read_version_worker)
+        self._start_worker(
+            lambda selected_paths=tuple(paths), gen=generation:
+                self._aep_read_version_worker(selected_paths, gen),
+            key=("aep-version-read", id(self)),
+            replace=True,
+        )
 
-    def _aep_read_version_worker(self):
-        """Read the source version off the worker thread; marshal to UI."""
+    @staticmethod
+    def _merge_aep_paths(existing, added):
+        """Append new files while ignoring duplicate selections."""
+        paths = []
+        seen = set()
+        for path in (*existing, *added):
+            normalized = os.path.normcase(os.path.abspath(path))
+            if normalized not in seen:
+                seen.add(normalized)
+                paths.append(path)
+        return paths
+
+    def clear_aep_files(self):
+        """Clear the selected file set and invalidate any pending version read."""
+        if getattr(self, "aep_busy", False):
+            return
+        self._aep_selection_generation += 1
+        self.aep_src_paths = []
+        self.aep_src_path = ""
+        self.aep_src_versions = []
+        self.aep_src_lbl_version = ""
+        self._aep_versions_complete = False
+        self.aep_src_lbl.configure(text="No files selected")
+        self.aep_src_ver_lbl.configure(
+            text="The source version will be detected automatically.")
+        self.aep_clear_files_btn.configure(state="disabled")
+        self.aep_progress.set(0.0)
+        self._update_aep_target_compatibility("")
+        self._refresh_aep_dest_label()
+
+    def _aep_read_version_worker(self, paths=None, generation=None):
+        """Read selected source versions off-thread, then update the UI."""
         # local module; py_aep itself stays optional (presets never need it)
         import aep_convert  # local module
-        path = self.aep_src_path
-        try:
-            ver = aep_convert.read_version(path)
-            desc = aep_convert.describe_version(ver)
-            label = "Saved by %s." % desc
-        except aep_convert.AepMissingDependency as exc:
-            # Not the file's fault: the running Python lacks py-aep. The
-            # version label only holds one line, so keep it short and put the
-            # interpreter path + fixes in a dialog.
-            self.after(0, lambda t=str(exc): self._aep_missing_dependency(t))
+        paths = tuple(paths or self._aep_selected_paths())
+        generation = (self._aep_selection_generation if generation is None
+                      else generation)
+        versions = []
+        errors = []
+        for path in paths:
+            try:
+                version = aep_convert.read_version(path)
+            except Exception as exc:
+                errors.append((
+                    path, str(exc),
+                    isinstance(exc, aep_convert.AepMissingDependency),
+                ))
+            else:
+                versions.append((path, version))
+        self.after(
+            0,
+            lambda: self._aep_versions_ready(
+                paths, versions, errors, generation),
+        )
+
+    def _aep_versions_ready(self, paths, versions, errors, generation):
+        """Apply version checks only if this is still the selected file set."""
+        if generation != self._aep_selection_generation:
             return
-        except Exception as exc:
-            label = "Could not read this file: %s" % exc
-            ver = ""
-        self.after(0, lambda t=label, v=ver: self._aep_version_ready(t, v))
+        self.aep_src_versions = [
+            version for _path, version in versions if version]
+        self._aep_versions_complete = True
+        import aep_convert
+        if len(paths) == 1:
+            if errors and errors[0][2]:
+                self._aep_missing_dependency(errors[0][1])
+                return
+            if versions:
+                version = versions[0][1]
+                label = "Saved by %s." % aep_convert.describe_version(version)
+            else:
+                version = ""
+                label = "Could not read this file: %s" % errors[0][1]
+            self._aep_version_ready(label, version)
+            return
+
+        descriptions = sorted({
+            aep_convert.describe_version(version)
+            for version in self.aep_src_versions
+        })
+        if errors:
+            label = (
+                f"Read versions for {len(versions)} of {len(paths)} files; "
+                f"{len(errors)} could not be read. Each conversion reports "
+                "its own result."
+            )
+        elif descriptions:
+            label = "Detected versions: " + ", ".join(descriptions)
+        else:
+            label = "No source versions could be detected."
+        self.aep_src_lbl_version = ""
+        self.aep_src_ver_lbl.configure(text=label)
+        self._update_aep_target_compatibility("")
+        self._refresh_aep_dest_label()
+        dependency_error = next(
+            (error for error in errors if error[2]), None)
+        if dependency_error:
+            self._aep_missing_dependency(dependency_error[1])
 
     def _aep_version_ready(self, label, version):
         """Show the read version, then refresh the dest line with from-to."""
         try:
             self.aep_src_lbl_version = version
+            self.aep_src_versions = [version] if version else []
+            self._aep_versions_complete = True
             self.aep_src_ver_lbl.configure(text=label)
         except Exception:
             pass
@@ -1006,26 +1134,52 @@ class UiSplitsMixin:
         import aep_convert  # local module
 
         buttons = getattr(self, "aep_year_buttons", [])
-        issues = {
-            year: aep_convert.target_compatibility_issue(version, year)
-            for year, _button in buttons
-        }
+        versions = getattr(self, "aep_src_versions", []) or (
+            [version] if version else [])
+        issues = {}
+        for year, _button in buttons:
+            issue = None
+            for source_version in versions:
+                issue = aep_convert.target_compatibility_issue(
+                    source_version, year)
+                if issue:
+                    break
+            issues[year] = issue
         for year, button in buttons:
             button.configure(state="disabled" if issues[year] else "normal")
 
         available = [year for year, issue in issues.items() if not issue]
+        current = self._aep_target_year()
+        self._aep_target_compatible = (
+            not issues.get(current) if issues else True)
         if available:
-            current = self._aep_target_year()
             if current not in available:
-                self.aep_year_var.set(
-                    min(available, key=lambda year: abs(year - current)))
+                current = min(available, key=lambda year: abs(year - current))
+                self.aep_year_var.set(current)
+            self._aep_target_compatible = not issues.get(current)
         reason = next((issue for issue in issues.values() if issue), None)
-        if not version:
-            help_text = (
-                "Reading source version; targets remain available until "
-                "compatibility is checked."
-                if getattr(self, "aep_src_path", "")
-                else "Choose a source file to check target compatibility.")
+        disabled_years = [
+            str(year) for year, issue in issues.items() if issue]
+        if not version and versions:
+            if reason:
+                help_text = (
+                    "Unavailable targets: %s for one or more selected files. "
+                    "%s" % (", ".join(map(str, disabled_years)), reason)
+                )
+            else:
+                help_text = (
+                    "No known project-layout conflict for the selected files.")
+        elif not version:
+            if getattr(self, "_aep_versions_complete", False):
+                help_text = (
+                    "Could not check compatibility for every selected file; "
+                    "each conversion validates its source.")
+            else:
+                help_text = (
+                    "Reading source version; targets remain available until "
+                    "compatibility is checked."
+                    if getattr(self, "aep_src_path", "")
+                    else "Choose a source file to check target compatibility.")
         elif not reason:
             help_text = "No known project-layout conflict for this source."
         elif not available:
@@ -1054,19 +1208,32 @@ class UiSplitsMixin:
 
     def _refresh_aep_dest_label(self):
         """Show where the converted copy will land, with the from-to route."""
-        if not getattr(self, "aep_src_path", ""):
+        paths = self._aep_selected_paths()
+        if not paths:
             self.aep_dest_lbl.configure(text="Choose a file first.")
+            self.aep_convert_btn.configure(text="Convert File")
             self._set_aep_convert_available(False)
             return
         import aep_convert  # local module
         year = self._aep_target_year()
+        if len(paths) > 1:
+            self.aep_convert_btn.configure(text="Convert Files")
+            self.aep_dest_lbl.configure(
+                text=f"Convert {len(paths)} files to AE {year}; copies are "
+                     "saved beside their originals.")
+            self._set_aep_convert_available(
+                not getattr(self, "aep_busy", False)
+                and getattr(self, "_aep_target_compatible", True))
+            return
+        self.aep_convert_btn.configure(text="Convert File")
         try:
-            dest = aep_convert.output_path_for(self.aep_src_path, year)
+            dest = aep_convert.output_path_for(paths[0], year)
         except Exception:
             return
         src_ver = getattr(self, "aep_src_lbl_version", "") or ""
         self._set_aep_convert_available(
-            not getattr(self, "aep_busy", False))
+            not getattr(self, "aep_busy", False)
+            and getattr(self, "_aep_target_compatible", True))
         try:
             if src_ver:
                 try:
@@ -1098,25 +1265,56 @@ class UiSplitsMixin:
         """Validate, then convert on a worker thread (never block the UI)."""
         if getattr(self, "aep_busy", False):
             return
-        if not getattr(self, "aep_src_path", ""):
+        paths = self._aep_selected_paths()
+        if not paths:
             self.show_toast("Pick a project or preset first.", "warning")
             return
         year = self._aep_target_year()
         self.aep_busy = True
         try:
             self.aep_convert_btn.configure(text="Converting...")
+            self.aep_browse_btn.configure(state="disabled")
+            self.aep_clear_files_btn.configure(state="disabled")
             self._set_aep_convert_available(False)
             self.aep_progress.set(0.15)
         except Exception:
             pass
-        self._start_worker(lambda: self._aep_convert_worker(year))
+        self._start_worker(
+            lambda selected_paths=tuple(paths):
+                self._aep_convert_worker(year, selected_paths))
 
-    def _aep_convert_worker(self, year):
+    def _aep_convert_worker(self, year, paths=None):
         """Run the relabel off-thread; all widget touches via after(0, ...)."""
         import traceback
 
         import aep_convert  # local module
-        src = self.aep_src_path
+        paths = tuple(paths or self._aep_selected_paths())
+        if len(paths) > 1:
+            outcomes = []
+            for index, src in enumerate(paths):
+                try:
+                    result = aep_convert.convert(src, year)
+                except aep_convert.AepError as exc:
+                    outcomes.append({
+                        "src": src, "error": str(exc), "detail": None})
+                except Exception as exc:
+                    outcomes.append({
+                        "src": src, "error": str(exc),
+                        "detail": traceback.format_exc()})
+                else:
+                    outcomes.append({"src": src, "result": result})
+                self.after(
+                    0,
+                    lambda value=(index + 1) / len(paths):
+                        self.aep_progress.set(value),
+                )
+            self.after(
+                0,
+                lambda results=outcomes:
+                    self._aep_batch_convert_done(results, year),
+            )
+            return
+        src = paths[0] if paths else self.aep_src_path
         try:
             result = aep_convert.convert(src, year)
         except aep_convert.AepError as exc:
@@ -1139,7 +1337,10 @@ class UiSplitsMixin:
         """Re-enable the UI and confirm the converted copy's path."""
         self.aep_busy = False
         try:
-            self.aep_convert_btn.configure(text="Convert File")
+            self.aep_browse_btn.configure(state="normal")
+            self.aep_clear_files_btn.configure(
+                state="normal" if self._aep_selected_paths() else "disabled")
+            self.aep_convert_btn.configure(text=self._aep_convert_button_text())
             self._set_aep_convert_available(True)
             self.aep_progress.set(1.0)
         except Exception:
@@ -1158,11 +1359,53 @@ class UiSplitsMixin:
             "Your file now opens in AE %d.\nSaved as:\n%s"
             % (result["year"], result["out_path"]))
 
+    def _aep_convert_button_text(self):
+        return "Convert Files" if len(self._aep_selected_paths()) > 1 \
+            else "Convert File"
+
+    def _aep_batch_convert_done(self, outcomes, year):
+        """Restore controls and show a per-file summary after batch conversion."""
+        self.aep_busy = False
+        successes = [item for item in outcomes if "result" in item]
+        failures = [item for item in outcomes if "error" in item]
+        summary = (
+            f"Converted {len(successes)} of {len(outcomes)} files to AE {year}; "
+            f"{len(failures)} failed."
+        )
+        details = []
+        for item in outcomes:
+            source = item["src"]
+            if "result" in item:
+                details.append(
+                    f"{source}: saved as {item['result']['out_path']}")
+            else:
+                details.append(f"{source}: {item['error']}")
+                if item.get("detail"):
+                    details.append(item["detail"])
+        self.aep_dest_lbl.configure(text=summary)
+        self.aep_browse_btn.configure(state="normal")
+        self.aep_clear_files_btn.configure(
+            state="normal" if self._aep_selected_paths() else "disabled")
+        self.aep_convert_btn.configure(text=self._aep_convert_button_text())
+        self._set_aep_convert_available(True)
+        self.aep_progress.set(1.0)
+        if failures:
+            self._show_warning_dialog(
+                "Batch Conversion Finished", summary,
+                detail="\n\n".join(details))
+        else:
+            self._show_success_dialog(
+                "Batch Conversion Complete", summary,
+                detail="\n\n".join(details))
+
     def _aep_convert_failed(self, message, detail=None):
         """Restore the UI, then show the failure with a copyable traceback."""
         self.aep_busy = False
         try:
-            self.aep_convert_btn.configure(text="Convert File")
+            self.aep_browse_btn.configure(state="normal")
+            self.aep_clear_files_btn.configure(
+                state="normal" if self._aep_selected_paths() else "disabled")
+            self.aep_convert_btn.configure(text=self._aep_convert_button_text())
             self._set_aep_convert_available(True)
             self.aep_progress.set(0.0)
         except Exception:

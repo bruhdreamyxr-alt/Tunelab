@@ -23,6 +23,8 @@ logger = logging.getLogger("universal_audio_studio.pages.history")
 class HistoryPageMixin:
     """The completed Downloads view, including library and recovery actions."""
 
+    _HISTORY_PAGE_SIZE = 75
+
     # Names the shell (or another page) owns: declared so the type
     # checker can see them from here, the convention ui_widgets uses.
     _hide_sb_tooltip: Any
@@ -32,7 +34,6 @@ class HistoryPageMixin:
     _show_error_dialog: Any
     _start_worker: Any
     _style_button: Any
-    _sync_downloads_summary: Any
     _set_pref: Any
     after: Any
     after_cancel: Any
@@ -123,6 +124,9 @@ class HistoryPageMixin:
         search_row = ctk.CTkFrame(self.tab_history, fg_color="transparent")
         search_row.pack(fill="x", padx=20, pady=(0, 8))
         self.history_search_var = ctk.StringVar()
+        self._history_page_index = 0
+        self._history_entries_cache = None
+        self._history_missing_cache = None
         self.history_search_entry = ctk.CTkEntry(
             search_row,
             # No placeholder_text: customtkinter 6.0.0 silently skips the
@@ -200,7 +204,13 @@ class HistoryPageMixin:
         self._history_entries_frame = ctk.CTkFrame(self.history_scroll, fg_color="transparent")
         self._history_entries_frame.pack(fill="both", expand=True)
 
-        self._refresh_history_view()
+        self._history_loading_label = ctk.CTkLabel(
+            self._history_entries_frame,
+            text="Loading history…",
+            font=UITheme.F(12),
+            text_color=_sec,
+        )
+        self._history_loading_label.pack(pady=30)
         self.tab_history.place(relx=0, rely=0, relwidth=1, relheight=1)
 
     def _schedule_history_search(self):
@@ -211,14 +221,20 @@ class HistoryPageMixin:
                 self.after_cancel(pending)
         except Exception:
             pass
+        self._history_page_index = 0
         try:
             self._history_search_after = self.after(150, self._refresh_history_view)
         except Exception:
             self._refresh_history_view()
 
-    def _show_all_history(self):
-        """Expand a paginated history list; reset by a new query or sort."""
-        self._history_show_all = True
+    def _change_history_page(self, delta):
+        """Move one bounded page in the current filtered history."""
+        page_size = self._HISTORY_PAGE_SIZE
+        page_count = max(
+            1, (int(getattr(self, "_history_result_count", 0))
+                + page_size - 1) // page_size)
+        self._history_page_index = min(
+            max(0, self._history_page_index + delta), page_count - 1)
         self._refresh_history_view(force=True)
 
     def _set_history_sort(self, key):
@@ -227,7 +243,7 @@ class HistoryPageMixin:
         else:
             self._history_sort_key = key
             self._history_sort_reverse = True if key == "date" else False
-        self._history_show_all = False
+        self._history_page_index = 0
         self._refresh_history_sort_controls()
         self._refresh_history_view()
 
@@ -286,29 +302,37 @@ class HistoryPageMixin:
         """Rebuild the history entry list from the saved history file.
 
         Skips the (expensive) widget rebuild when the filtered and sorted
-        result matches what is already on screen: show_frame calls this
-        every time the tab opens, and recreating every row on each visit
-        was a visible stutter.
+        result matches what is already on screen. Tab navigation refreshes
+        its data asynchronously; this method renders from that result or the
+        cached entries for search, sort, and page changes.
 
         The disk work (SQLite/JSON read, migration, exists() probes) can
         arrive pre-fetched from the _refresh_history_async worker through
         ``_entries``/``_missing``: then the body below is a pure main-thread
-        render and never touches the disk. A direct call with no overrides
-        reads synchronously - the path the tests and the explicit actions
-        (clear, prune, sort, search) take. The synchronous read claims the
-        next async generation first, so a tab-switch read already in flight
-        cannot land after it and overwrite the fresh result.
+        render and never touches the disk. Search, sort, and pagination also
+        reuse the most recently fetched entries.
         """
         if _entries is None:
-            try:
-                self._history_read_gen = int(
-                    getattr(self, "_history_read_gen", 0)) + 1
-            except Exception:
+            cached = getattr(self, "_history_entries_cache", None)
+            if cached is not None:
+                _entries = cached
+                if _missing is None:
+                    _missing = getattr(self, "_history_missing_cache", None)
+            elif getattr(self, "_history_read_pending", False):
+                return
+            else:
                 try:
-                    self._history_read_gen = 1
+                    self._history_read_gen = int(
+                        getattr(self, "_history_read_gen", 0)) + 1
                 except Exception:
-                    pass
-            _entries = self._history_entries()
+                    try:
+                        self._history_read_gen = 1
+                    except Exception:
+                        pass
+                _entries = self._history_entries()
+        else:
+            self._history_entries_cache = _entries
+            self._history_missing_cache = _missing
         history = _entries
         total_all = len(history)
         # Folder->media resolutions are only valid for this pass: a prune or
@@ -353,14 +377,12 @@ class HistoryPageMixin:
         history = sorted(history, key=_sort_key, reverse=reverse)
 
         # Signature of what should be on screen; identical content means
-        # the widgets are already correct and can be left alone. The
-        # pagination state is part of the signature: "Show all" changes which
-        # rows are visible without changing the entries themselves.
+        # the widgets are already correct and can be left alone.
         sig = (
             query,
             self._history_sort_key,
             self._history_sort_reverse,
-            bool(getattr(self, "_history_show_all", False)),
+            self._history_page_index,
             self._history_view_pref(),
             tuple(
                 (e.get("url"), e.get("title"), e.get("status"),
@@ -385,7 +407,6 @@ class HistoryPageMixin:
         else:
             self.history_count_lbl.configure(text=f"{len(history)} entries")
         self._history_total = total_all
-        self._sync_downloads_summary()
 
         # Only offer the prune when there is something to prune, and count from
         # the unfiltered list so a search box cannot make a missing file look
@@ -433,16 +454,42 @@ class HistoryPageMixin:
             action.pack()
             return
 
-        # Pagination: the signature guard skips no-op refreshes, but the first
-        # render of a big history still destroys and recreates every row. Cap
-        # it; a query narrows the list, which is also why a search resets the
-        # cap even when its text matches what's already shown.
-        _HISTORY_PAGE = 75
-        if query or getattr(self, "_history_show_all", False):
-            limit = len(history)
-        else:
-            limit = _HISTORY_PAGE
-        shown = history[:limit]
+        # Every view mode and search result is capped to one page, so neither
+        # a broad query nor repeated "show all" can trigger an unbounded
+        # widget rebuild.
+        page_size = self._HISTORY_PAGE_SIZE
+        page_count = max(1, (len(history) + page_size - 1) // page_size)
+        self._history_result_count = len(history)
+        self._history_page_index = min(
+            max(0, self._history_page_index), page_count - 1)
+        start = self._history_page_index * page_size
+        shown = history[start:start + page_size]
+
+        if page_count > 1:
+            pager = ctk.CTkFrame(
+                self._history_entries_frame, fg_color="transparent")
+            pager.pack(fill="x", padx=4, pady=(4, 8))
+            previous = ctk.CTkButton(
+                pager, text="Previous", width=90, height=UITheme.H_SM,
+                state="normal" if self._history_page_index else "disabled",
+                command=lambda: self._change_history_page(-1),
+            )
+            self._style_button(previous, "ghost")
+            previous.pack(side="left")
+            ctk.CTkLabel(
+                pager,
+                text=f"Page {self._history_page_index + 1} of {page_count}",
+                font=UITheme.F(10),
+            ).pack(side="left", expand=True)
+            following = ctk.CTkButton(
+                pager, text="Next", width=90, height=UITheme.H_SM,
+                state="normal" if self._history_page_index < page_count - 1
+                else "disabled",
+                command=lambda: self._change_history_page(1),
+            )
+            self._style_button(following, "ghost")
+            following.pack(side="right")
+
         if shown and self._history_view_pref() == "gallery":
             # Poster grid. Returns so the list rows below do not
             # render on top of the tiles; the empty-state message above is
@@ -451,15 +498,6 @@ class HistoryPageMixin:
             return
         for idx, entry in enumerate(shown):
             self._add_history_entry(idx, entry)
-        if len(history) > len(shown):
-            more = ctk.CTkButton(
-                self._history_entries_frame,
-                text=f"Show all {len(history)} entries",
-                height=UITheme.H_SM,
-                command=self._show_all_history,
-            )
-            self._style_button(more, "ghost")
-            more.pack(pady=8)
     # --- Async tab-switch read ---------------------------------------------
     # The tab switch itself must never wait on disk: the SQLite read, the
     # JSON fallback, the one-time migration and the per-entry exists()
@@ -467,6 +505,25 @@ class HistoryPageMixin:
     # to the main thread, where _refresh_history_view renders it. The
     # generation counter drops stale results: hopping away and back starts
     # a newer read, and the older worker's payload is discarded on arrival.
+
+    def _show_history_load_error(self):
+        for widget in self._history_entries_frame.winfo_children():
+            widget.destroy()
+        error = ctk.CTkFrame(
+            self._history_entries_frame, fg_color="transparent")
+        error.pack(fill="x", pady=30)
+        ctk.CTkLabel(
+            error, text="Could not load history.",
+            font=UITheme.F(12),
+            text_color=(getattr(self, "_palette", {}) or {}).get(
+                "danger", "#e74c3c"),
+        ).pack(pady=(0, 10))
+        retry = ctk.CTkButton(
+            error, text="Retry", width=110, height=UITheme.H_SM,
+            command=lambda: self._refresh_history_async(force=True),
+        )
+        self._style_button(retry, "secondary")
+        retry.pack()
 
     def _refresh_history_async(self, force: bool = False):
         """Re-read history off the UI thread, then render on it."""
@@ -486,12 +543,6 @@ class HistoryPageMixin:
             self._history_read_again = True
             if force:
                 self._history_read_again_force = True
-                try:
-                    self.after(
-                        0,
-                        lambda: self._refresh_history_view(force=True))
-                except Exception:
-                    pass
             return
         self._history_read_pending = True
         self._history_read_again = False
@@ -506,13 +557,15 @@ class HistoryPageMixin:
             self._history_read_epoch = 1
 
         def _read():
+            read_error = None
             try:
                 entries = self._history_entries()
-            except Exception:
-                logger.debug("Async history read failed", exc_info=True)
-                entries = []
+            except Exception as exc:
+                logger.error("Async history read failed", exc_info=True)
+                entries = None
+                read_error = exc
             try:
-                missing = sum(
+                missing = 0 if entries is None else sum(
                     1 for e in entries
                     if isinstance(e, dict)
                     and str(e.get("filepath") or "")
@@ -524,12 +577,22 @@ class HistoryPageMixin:
                 self._history_read_pending = False
                 stale = gen != getattr(self, "_history_read_gen", gen)
                 if not stale:
-                    try:
-                        self._refresh_history_view(
-                            force=True, _entries=entries, _missing=missing)
-                    except Exception:
-                        logger.debug("Async history render failed",
-                                     exc_info=True)
+                    if read_error is not None:
+                        if self._history_entries_cache is None:
+                            self._show_history_load_error()
+                        self.show_toast(
+                            "Could not load history. See the log for details.",
+                            "error",
+                        )
+                    else:
+                        try:
+                            self._history_entries_cache = entries
+                            self._history_missing_cache = missing
+                            self._refresh_history_view(
+                                force=True, _entries=entries, _missing=missing)
+                        except Exception:
+                            logger.debug("Async history render failed",
+                                         exc_info=True)
                 # A request may have arrived while this read was in flight.
                 # It was recorded rather than dropped, so chain a fresh
                 # read now - otherwise the page keeps whatever it last
@@ -555,21 +618,19 @@ class HistoryPageMixin:
                     self._refresh_history_async(force=again_force)
 
         try:
-            import threading as _th
-            _th.Thread(target=_read, daemon=True).start()
+            self._start_worker(
+                _read, key=("history-read", id(self)))
         except Exception:
+            logger.exception("Could not schedule async history read")
             self._history_read_pending = False
-            try:
-                self._refresh_history_view(force=force)
-            except Exception:
-                logger.debug("Sync history fallback failed", exc_info=True)
-            # A request that arrived while the thread was starting is
-            # still queued: the sync fallback above is not its answer.
-            if getattr(self, "_history_read_again", False):
-                self._history_read_again = False
-                again_force = getattr(self, "_history_read_again_force", False)
-                self._history_read_again_force = False
-                self._refresh_history_async(force=again_force)
+            self._history_read_again = False
+            self._history_read_again_force = False
+            if self._history_entries_cache is None:
+                self._show_history_load_error()
+            self.show_toast(
+                "Could not start loading history. See the log for details.",
+                "error",
+            )
 
 
     def _add_history_entry(self, idx, entry):
@@ -656,11 +717,18 @@ class HistoryPageMixin:
         title_lbl.pack(anchor="w", pady=(5, 0))
 
         meta_parts = [f"{'Video' if is_video else 'Audio'}  •  {date_str}"]
-        meta_parts.append(f"File: {'✓ exists' if file_exists else '✗ missing'}")
+        meta_parts.append(
+            "File available" if file_exists
+            else "File missing · use Re-download")
         meta_text = "  |  ".join(meta_parts)
         meta_lbl = ctk.CTkLabel(left, text=meta_text, font=UITheme.F(10),
-                                 text_color=_sec, anchor="w")
+                                 text_color=(
+                                     _sec if file_exists
+                                     else status_color(_status_pal, "failed")),
+                                 anchor="w")
         meta_lbl.pack(anchor="w", pady=(0, 5))
+        setattr(meta_lbl, "_theme_roles",
+                {"text_color": "sub" if file_exists else "danger"})
 
     # --- Gallery view -------------------------------------------------------
     # A wrapping grid of poster tiles. Thumbnails are extracted locally with
@@ -773,7 +841,9 @@ class HistoryPageMixin:
                 elif aud:
                     pending.append(("audio", aud, img_lbl))
         if pending:
-            self._start_worker(lambda: self._load_gallery_thumbs(pending))
+            self._start_worker(
+                lambda: self._load_gallery_thumbs(pending),
+                key=("history-gallery", id(self)), replace=True)
 
     def _gallery_column_count(self) -> int:
         """How many tiles fit across, from the scroll viewport width."""
@@ -1012,7 +1082,9 @@ class HistoryPageMixin:
                                     "Could not update the history.",
                                     detail=str(e))
             return
-        self._refresh_history_view()
+        self._history_entries_cache = None
+        self._history_missing_cache = None
+        self._refresh_history_async(force=True)
         self.show_toast(f"Removed {removed} missing entr"
                         f"{'y' if removed == 1 else 'ies'}", "success")
 
@@ -1046,7 +1118,9 @@ class HistoryPageMixin:
                 library_db.clear()
             except Exception:
                 logger.debug("Library clear skipped", exc_info=True)
-            self._refresh_history_view()
+            self._history_entries_cache = None
+            self._history_missing_cache = None
+            self._refresh_history_async(force=True)
             self.show_toast("History cleared", "success")
         except Exception as e:
             self._show_error_dialog("Clear History", "Could not clear the history.",
