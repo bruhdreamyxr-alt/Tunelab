@@ -1,6 +1,7 @@
 import builtins
+from pathlib import Path
+import runpy
 import sys
-import types
 import unittest
 from unittest import mock
 
@@ -32,7 +33,7 @@ class StartupTests(unittest.TestCase):
         original_import = builtins.__import__
 
         def reject_ui_import(name, *args, **kwargs):
-            if name == "ui":
+            if name in ("v3_app", "ui", "PySide6"):
                 raise AssertionError("UI must not load for a second instance")
             return original_import(name, *args, **kwargs)
 
@@ -40,29 +41,21 @@ class StartupTests(unittest.TestCase):
                 mock.patch("builtins.__import__", side_effect=reject_ui_import):
             main.run()
 
-    def test_ui_import_and_logging_follow_single_instance_check(self):
-        events = []
+    def test_only_qt_launches_even_with_an_old_shortcut(self):
+        desktop = mock.Mock()
+        for args in (["main.py"], ["main.py", "--classic"]):
+            with self.subTest(args=args), mock.patch.object(sys, "argv", args), \
+                    mock.patch.dict(sys.modules, {"v3_app": desktop, "ui": None}), \
+                    mock.patch.object(main, "_focus_running_instance", return_value=False):
+                main.run()
+                desktop.run.assert_called_once_with()
+                desktop.run.reset_mock()
 
-        class FakeApp:
-            def mainloop(self):
-                events.append("mainloop")
-
-        fake_ui = types.ModuleType("ui")
-        fake_ui.UniversalAudioStudio = lambda: events.append("factory") or FakeApp()
-        fake_ui._setup_logging = lambda: events.append("logging")
-
-        def check_instance():
-            events.append("instance-check")
-            return False
-
-        with mock.patch.object(sys, "argv", ["main.py", "--classic"]), \
-                mock.patch.dict(sys.modules, {"ui": fake_ui}), \
-                mock.patch.object(main, "_focus_running_instance",
-                                  side_effect=check_instance):
-            main.run()
-
-        self.assertEqual(
-            events, ["instance-check", "logging", "factory", "mainloop"])
+    def test_ui_shortcut_uses_the_same_single_instance_launcher(self):
+        shortcut = Path(main.__file__).with_name("ui.py")
+        with mock.patch.object(main, "run") as launch:
+            runpy.run_path(str(shortcut), run_name="__main__")
+        launch.assert_called_once_with()
 
 
 if __name__ == "__main__":

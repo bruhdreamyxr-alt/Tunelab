@@ -1,9 +1,11 @@
 """TuneLab's local media browser and on-demand transport."""
 import json
 import os
+import stat
 import time
 import zlib
 from collections import Counter, OrderedDict
+from functools import cache
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,33 +26,57 @@ _VIDEO = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".wmv", ".mpg
 _MEDIA = _VIDEO | {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif"}
 
 
-def _resolve(entry, folders, group):
+def _index_folder(path):
+    """Index a legacy download folder once per refresh. None marks an ambiguous match."""
+    titles, ids = {}, {}
+    try:
+        with os.scandir(path) as files:
+            for file in files:
+                media = Path(file.path)
+                if media.suffix.lower() not in _MEDIA or not file.is_file():
+                    continue
+                stem = media.stem
+                for key in {media.name.casefold(), stem.casefold()}:
+                    titles[key] = None if key in titles else str(media)
+                if stem.endswith("]"):
+                    _, bracket, suffix = stem.rpartition("[")
+                    key = suffix[:-1]
+                    if bracket and key:
+                        ids[key] = None if key in ids else str(media)
+    except OSError:
+        return {}, {}
+    return titles, ids
+
+
+def _file_mode(path):
+    try:
+        return os.stat(path).st_mode
+    except (OSError, ValueError):
+        return 0
+
+
+def _path_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _resolve(entry, folders, group, mode=_file_mode):
     """Resolve old folder-only records without claiming an unrelated newest file."""
     original = str(entry.get("filepath") or "")
     path = original
     if group.get("source") == [original, entry.get("completed_at")]:
         path = group.get("file") or path
-    if path and os.path.isdir(path):
+    if path and (path in folders or stat.S_ISDIR(mode(_path_key(path)))):
         if path not in folders:
-            try:
-                with os.scandir(path) as files:
-                    folders[path] = [Path(f.path) for f in files
-                                     if Path(f.name).suffix.lower() in _MEDIA and f.is_file()]
-            except OSError:
-                folders[path] = []
-        candidates = folders[path]
+            folders[path] = _index_folder(path)
+        titles, ids = folders[path]
         title = str(entry.get("title") or "").strip().casefold()
-        matches = [f for f in candidates if title in (f.name.casefold(), f.stem.casefold())]
         try:
             url = urlsplit(entry["url"])
             video_id = parse_qs(url.query).get("v", [""])[0] or url.path.rstrip("/").split("/")[-1]
         except ValueError:
             video_id = ""
-        by_id = [f for f in candidates if video_id and f.stem.endswith(f"[{video_id}]")]
-        if len(by_id) == 1:
-            path = str(by_id[0])
-        elif not by_id and len(matches) == 1:
-            path = str(matches[0])
+        # A duplicate ID must not fall back to a less reliable title match.
+        path = ids.get(video_id, titles.get(title)) or path
     result = dict(entry, filepath=path)
     suffix = Path(path).suffix.lower()
     if suffix in _MEDIA:
@@ -189,13 +215,15 @@ class _Tiles(QStyledItemDelegate):
         painter.restore()
 
 
-def _read_history():
+def _read_history(*, recent=False):
     history = download_queue._read_json_file(download_queue.HISTORY_FILE)
     history = [e for e in history if isinstance(e, dict) and isinstance(e.get("url"), str)
                and e["url"].strip()] if isinstance(history, list) else []
     library_db.ensure_migrated(history)
-    records = library_db.entries()
+    records = library_db.entries(limit=100, completed_only=True) if recent else library_db.entries()
     rows = history if records is None else records
+    if recent and records is None:
+        rows = [e for e in history if library_db.completed(e)][:100]
     # One damaged legacy field must not take down Download and Library at startup.
     for entry in rows:
         for field in ("title", "filepath", "media_key"):
@@ -342,17 +370,22 @@ class Library(QWidget):
 
     def _toggle_view(self):
         self.settings.setValue("grid", self.toggle_view.isChecked())
-        self._render()
+        has_items = self.files.topLevelItemCount() > 0
+        self.files.setVisible(has_items and not self.toggle_view.isChecked())
+        self.grid.setVisible(has_items and self.toggle_view.isChecked())
 
     def refresh(self):
         history = _read_history()
         self.sources = {_key(e): [str(e.get("filepath") or ""), e.get("completed_at")] for e in history}
         folders = {}
-        self.records = [_resolve(e, folders, self.groups.get(_key(e), {})) for e in history]
-        self.paths = {_key(e): os.path.normcase(os.path.abspath(e["filepath"]))
+        # One stat per distinct path for both directory resolution and file
+        # availability. A fresh cache on each refresh catches reconnected drives.
+        mode = cache(_file_mode)
+        self.records = [_resolve(e, folders, self.groups.get(_key(e), {}), mode) for e in history]
+        self.paths = {_key(e): _path_key(e["filepath"])
                       for e in self.records if e.get("filepath")}
         self.shared = Counter(self.paths.values())
-        self.available = {p for p in self.shared if os.path.isfile(p)}
+        self.available = {p for p in self.shared if stat.S_ISREG(mode(p))}
         self._render()
 
     def _matches(self, entry, query):
@@ -369,6 +402,10 @@ class Library(QWidget):
             case 4: return path not in self.available
             case 5: return self.shared[path] > 1
             case _: return self.filter.currentData() in group.get("collections", [])
+
+    def _accent(self):
+        colors = getattr(self.window(), "colors", None)
+        return colors[2] if colors else self.palette().text().color().name()
 
     def _render(self):
         selected = _key(self.current())
@@ -391,10 +428,10 @@ class Library(QWidget):
         self.files.setUpdatesEnabled(False)
         try:
             self.files.clear()
-            colors = getattr(self.window(), "colors", None)
-            accent = colors[2] if colors else self.palette().text().color().name()
-            symbols = {video: icon("Video" if video else "Audio", accent, 16) for video in (False, True)}
+            self._rendered_accent = self._accent()
+            symbols = {video: icon("Video" if video else "Audio", self._rendered_accent, 16) for video in (False, True)}
             active = None
+            items = []
             for entry in records:
                 key = _key(entry)
                 path = self.paths.get(key)
@@ -409,9 +446,10 @@ class Library(QWidget):
                 item.setData(0, Qt.UserRole, entry)
                 item.setToolTip(0, f"{_title(entry)}\n{entry.get('filepath') or entry['url']}")
                 item.setToolTip(3, "Toggle favorite")
-                self.files.addTopLevelItem(item)
+                items.append(item)
                 if key == selected:
                     active = item
+            self.files.addTopLevelItems(items)
             self.files.setCurrentItem(active or self.files.topLevelItem(0))
         finally:
             self.files.setUpdatesEnabled(True)
@@ -433,8 +471,12 @@ class Library(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        # The shell applies its theme after page construction.
-        self._render()
+        # Both views share the model. Returning to this page only needs to
+        # rebuild its icons if the theme changed while it was hidden.
+        if self._rendered_accent != self._accent():
+            self._render()
+        else:
+            self._selection()
 
     def _play(self, item=None, column=0):
         entry = self.current()

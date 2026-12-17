@@ -340,8 +340,9 @@ def _report_mp3_artwork_status(
     source_ref: Optional[str] = None,
     thumbnail_url: Optional[str] = None,
     before_files: Optional[set] = None,
+    audio_path: Optional[str] = None,
 ) -> None:
-    mp3_path = _downloader._find_latest_mp3(download_folder, before_files=before_files)
+    mp3_path = audio_path or _downloader._find_latest_mp3(download_folder, before_files=before_files)
     if mp3_path is None:
         callback = detail_callback or status_callback
         callback("Finished, but no audio file was found for artwork verification.", "#f39c12")

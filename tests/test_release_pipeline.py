@@ -121,7 +121,7 @@ class PickUpdateAssetTests(unittest.TestCase):
 class RemoteUpdateInfoTests(unittest.TestCase):
     """get_remote_update_info() must never raise, whatever it receives.
 
-    ui.py calls it on a background thread at startup and again from the button,
+    The desktop checks for updates on a background thread,
     so an exception here would take out the update check entirely.
     """
 
@@ -163,7 +163,7 @@ class RemoteUpdateInfoTests(unittest.TestCase):
                     self.assertIsNone(updater.get_remote_update_info())
 
     def test_return_shape_is_what_ui_reads(self):
-        """ui.py reads both keys, in two separate code paths."""
+        """Both keys are part of the release response."""
         with mock.patch.object(updater, "_request_json",
                                return_value=_release_payload()):
             info = updater.get_remote_update_info()
@@ -331,8 +331,8 @@ class WindowsToolingTests(unittest.TestCase):
         """A dynamic import is invisible to PyInstaller's static analysis.
 
         downloader.py resolves yt_dlp/mutagen/PIL/soundfile through
-        ``importlib.import_module(<variable>)`` and ui.py imports Pillow inside a
-        function. PyInstaller only follows literal ``import x`` and a literal
+        ``importlib.import_module(<variable>)`` at runtime. PyInstaller
+        only follows literal ``import x`` and a literal
         ``import_module()``, so a frozen build left these out would import
         cleanly and then fail at runtime - the first time a user tags a file,
         draws an icon, or loads the studio. The spec's hiddenimports is the only
@@ -343,15 +343,19 @@ class WindowsToolingTests(unittest.TestCase):
         spec = _read("UniversalAudioStudio.spec")
         declared = set(re.findall(r"'([A-Za-z_][\w.]*)'", spec))
 
-        # Every name handed to _optional_import('...') in downloader.py.
-        tree = ast.parse(_read("downloader.py"))
+        # Include calls through the downloader module in extracted helpers.
         called = set()
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == "_optional_import"
-                    and node.args and isinstance(node.args[0], ast.Constant)):
-                called.add(node.args[0].value)
+        for name in os.listdir(PROJECT_DIR):
+            if not name.startswith("download") or not name.endswith(".py"):
+                continue
+            for node in ast.walk(ast.parse(_read(name))):
+                if not isinstance(node, ast.Call) or not node.args:
+                    continue
+                func = node.func
+                if ((isinstance(func, ast.Name) and func.id == "_optional_import")
+                        or (isinstance(func, ast.Attribute) and func.attr == "_optional_import")):
+                    if isinstance(node.args[0], ast.Constant):
+                        called.add(node.args[0].value)
         self.assertTrue(called, "found no _optional_import calls to check")
         for name in called:
             self.assertIn(name, declared,
@@ -361,10 +365,6 @@ class WindowsToolingTests(unittest.TestCase):
         # The pedalboard trio goes through _dsp_backends().
         self.assertIn("pedalboard", declared)
         self.assertIn("pedalboard.io", declared)
-
-        # ui.py's Pillow helper, same story.
-        self.assertIn("PIL.Image", declared)
-        self.assertIn("PIL.ImageDraw", declared)
 
     def test_installer_takes_version_and_name_from_the_command_line(self):
         text = _read("installer_200.iss")
@@ -535,52 +535,6 @@ class RemoteReleaseTests(unittest.TestCase):
         self.assertEqual(release["download_url"], "https://x/ok")
 
 
-class MacUiWiringTests(unittest.TestCase):
-    """Guards on the UI's update wiring, which needs a live Tk window.
-
-    The update code moved from ui.py into pages/updates.py, so these read
-    the shell plus every page module - the same corpus rule the ui.py
-    wiring tests use. The union is the same code either way.
-    """
-
-    @staticmethod
-    def _read_ui() -> str:
-        parts = [_read("ui.py")]
-        pages_dir = os.path.join(PROJECT_DIR, "pages")
-        for name in sorted(os.listdir(pages_dir)):
-            if name.endswith(".py"):
-                parts.append(_read(os.path.join("pages", name)))
-        return "\n".join(parts)
-
-    def test_the_dead_end_message_is_gone(self):
-        self.assertNotIn(
-            "App self-update is only available in the Windows build",
-            self._read_ui(),
-            "the macOS button must report updates now, not just explain itself",
-        )
-
-    def test_the_mac_flow_exists_and_opens_the_download(self):
-        source = self._read_ui()
-        self.assertIn("_check_macos_update", source)
-        self.assertIn("_after_macos_update_check", source)
-        self.assertIn("_offer_macos_download", source)
-        self.assertIn("webbrowser.open", source)
-
-    def test_the_startup_prompt_knows_the_platform(self):
-        source = self._read_ui()
-        self.assertIn("def _offer_startup_update(self, local_ver, release)", source)
-        self.assertIn("updater.macos_download_url", source)
-        self.assertIn("updater.RELEASES_PAGE", source)
-
-    def test_macs_are_only_told_about_releases_with_a_mac_build(self):
-        """A Windows-only release must not be reported to Macs at all."""
-        source = self._read_ui()
-        # The startup check uses the platform-aware gate...
-        self.assertIn("updater.available_update(release)", source)
-        # ...and the button path refuses a release with no Mac build.
-        self.assertIn("if not updater.macos_download_url(release):", source)
-
-
 class FallbackToAnOlderReleaseTests(unittest.TestCase):
     """A Release exists before its files do.
 
@@ -739,4 +693,3 @@ class UpdaterRelocationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

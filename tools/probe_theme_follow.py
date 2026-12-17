@@ -1,183 +1,58 @@
-"""Prove the page scroll wells and dropdowns follow a palette switch.
-
-Run:  python tools/probe_theme_follow.py
-
-The Performance page kept its old background after a theme change because
-CTkScrollableFrame paints a bare ``tkinter.Canvas`` behind its contents and
-resolves that canvas's colour once, at construction - never again on a switch
-between two palettes of the same light/dark mode. Option menus had the same
-problem one level down, in a ``tkinter.Menu``.
-
-This builds the real window, records those colours, switches to a palette with
-a *different* surface, and fails if anything kept the old value. Exits non-zero
-on any mismatch.
-"""
+"""Check live Qt rendering across themes and pages using a scratch profile."""
 import os
+from pathlib import Path
 import sys
+import tempfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
-
-import customtkinter as ctk  # noqa: E402
-from ui import COLOR_THEMES, UniversalAudioStudio  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def _rgb(value):
-    """Normalise a colour option to a '#rrggbb' string, or None."""
-    if isinstance(value, (tuple, list)):
-        value = value[0] if value else None
-    if isinstance(value, str) and value.startswith("#") and len(value) == 7:
-        return value.lower()
-    return None
+def check_color(widget, x, y, expected, description):
+    image = widget.grab().toImage()
+    scale = image.devicePixelRatio()
+    actual = image.pixelColor(round(x * scale), round(y * scale)).name()
+    if actual != expected.lower():
+        raise AssertionError(f"{description} rendered {actual}, expected {expected}")
 
 
-def scroll_well(app):
-    """(page name, frame, canvas, scrollbar) for every scrollable page.
+def probe():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFrame
+    from v3_app import COLOR_THEMES, PAGES, Window, create_app
 
-    The scrollable frame hangs its canvas off an inner child, so it has to be
-    found as a CTkScrollableFrame in the page's subtree - asking each direct
-    child for ``_parent_canvas`` finds nothing and the whole check passes
-    vacuously.
-
-    The page list is read off the app's own ``_page_frames`` rather than written
-    here. It was a literal tuple, and a page that later gained a scroll well (the
-    Appearance page) was simply invisible to this check - the probe would have
-    reported green while the newest well went untested.
-    """
-    found = []
-    pages = getattr(app, "_page_frames", None) or {}
-    for page, frame in sorted(pages.items()):
-        if frame is None:
-            continue
-        for widget in app._iter_widgets(frame):
-            if isinstance(widget, ctk.CTkScrollableFrame):
-                found.append((page, widget, widget._parent_canvas,
-                              getattr(widget, "_scrollbar", None)))
-    return found
-
-
-def _pick_target(app):
-    """A palette with a different surface that shares the current light/dark mode."""
-    start = app._color_theme_name
-    target = next(
-        (n for n, p in COLOR_THEMES.items()
-         if p.get("surface") != COLOR_THEMES[start].get("surface")
-         and p.get("mode") == COLOR_THEMES[start].get("mode")),
-        None,
-    )
-    return start, target
-
-
-def dropdowns(app):
-    return [(w, w._dropdown_menu) for w in app._iter_widgets()
-            if getattr(w, "_dropdown_menu", None) is not None]
-
-
-def _expected_fill(app, frame):
-    """What this well's own fill should be under the active palette.
-
-    The history and queue wells are sunk panels inside the surface card and so
-    carry the bg tone; the Performance well is transparent and shows the card it
-    sits on. The rule is the widget's remembered role, exactly as the app uses
-    it - hard-coding one colour for all three would demand the wrong thing.
-    """
-    role = (getattr(frame, "_theme_roles", None) or {}).get("fg_color")
-    if role:
-        return COLOR_THEMES[app._color_theme_name].get(role)
-    return COLOR_THEMES[app._color_theme_name].get("surface")
-
-
-def main() -> int:
-    app = UniversalAudioStudio()
-    app.withdraw()
-    # Pages build their contents on first visit now, so walk each one once or
-    # the wells and dropdowns below would simply not exist yet and every check
-    # would run against an empty set.
-    for name in list(getattr(app, "_page_frames", {}) or {}):
-        app._ensure_page_built(name)
-    app.update_idletasks()
-
-    start, target = _pick_target(app)
-    if target is None:
-        print("skip: no second palette shares a mode with a different surface")
-        return 0
-
-    wells = dict((name, (frame, canvas, bar))
-                 for name, frame, canvas, bar in scroll_well(app))
-    before = {name: _rgb(c.cget("bg")) for name, (_, c, _) in wells.items()}
-    bars_before = {name: _rgb(bar._button_color)
-                   for name, (_, _, bar) in wells.items() if bar is not None}
-    menus_before = {id(m): _rgb(m.cget("fg_color")) for _, m in dropdowns(app)}
-
-    app.apply_color_theme(target)
-    app.update_idletasks()
-
-    want_handle = _rgb(COLOR_THEMES[target]["sub"])
-    want_panel = _rgb(COLOR_THEMES[target]["sidebar_active"])
-    failures = []
-
-    if not wells:
-        failures.append("no scroll wells were found - the check would be vacuous")
-
-    for name, (frame, canvas, bar) in wells.items():
-        want = _rgb(_expected_fill(app, frame))
-        got = _rgb(canvas.cget("bg"))
-        if got != want:
-            failures.append(f"{name}: scroll well is {got} (was {before.get(name)}), "
-                            f"expected {want}")
-        # The bar is painted in the well's own fill until the pointer reaches
-        # it, so "does it still scroll" is a hover question, not a resting one.
-        # Check the resting state (invisible) and the hovered state (real
-        # handle) separately - asserting the handle at rest is what would have
-        # made this probe report the hiding as a regression.
-        resting = _rgb(bar._button_color) if bar is not None else None
-        if resting != got:
-            failures.append(f"{name}: hidden scrollbar is {resting}, but the "
-                            f"well is {got} - it would be visible at rest")
-        elif bars_before.get(name) == got:
-            failures.append(f"{name}: the scroll well did not change with the "
-                            f"palette, so a hidden bar cannot re-hide")
-
-        if bar is not None:
-            # Call the handlers directly rather than generating <Enter>: this
-            # probe runs the window withdrawn, where Tk delivers no events at
-            # all, so a synthesised one would silently assert nothing.
-            handlers = getattr(bar, "_sb_hover_handlers", None)
-            if handlers is None:
-                failures.append(f"{name}: scrollbar has no hover handling, so it "
-                                f"can never be seen")
-            else:
-                enter, leave = handlers
-                enter()
-                app.update_idletasks()
-                hovered = _rgb(bar._button_color)
-                if hovered != want_handle:
-                    failures.append(f"{name}: hovered scrollbar handle is {hovered}, "
-                                    f"palette sub is {want_handle}")
-                elif hovered == got:
-                    failures.append(f"{name}: the scrollbar handle never appears")
-                leave()
-                app.update_idletasks()
-                if _rgb(bar._button_color) != got:
-                    failures.append(f"{name}: scrollbar did not hide again on leave")
-
-    for menu, drop in dropdowns(app):
-        got = _rgb(drop.cget("fg_color"))
-        if got != want_panel:
-            failures.append(f"dropdown is {got}, expected sidebar_active {want_panel}")
-        elif menus_before.get(id(drop)) == got:
-            failures.append("dropdown did not follow the palette")
-
-    if failures:
-        print(f"FAIL {start} -> {target}")
-        for f in failures:
-            print("  -", f)
-        return 1
-    print(f"ok: scroll wells, scrollbars and dropdowns follow {start} -> {target}")
-    return 0
+    app = create_app()
+    window = Window(capture=True)
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    try:
+        for page in PAGES:
+            window.go(page)
+        for index, (name, colors) in enumerate(COLOR_THEMES.items()):
+            window.apply_theme(name)
+            window.collapse(bool(index % 2))
+            app.processEvents()
+            check_color(window.sidebar, 5, 5, colors["sidebar"], f"{name} sidebar")
+            check_color(window, window.sidebar.width() + 5, 5, colors["bg"], f"{name} window")
+            for page in PAGES:
+                window.nav[page].click()
+                app.processEvents()
+                current = window.pages[page]
+                if not current.isVisible() or not window.nav[page].isChecked():
+                    raise AssertionError(f"{name} navigation failed on {page}")
+                for card in current.findChildren(QFrame, "card"):
+                    if card.isVisible():
+                        check_color(card, card.width() // 2, 4, colors["surface"], f"{name} {page} card")
+        print(f"Checked {len(COLOR_THEMES)} Qt themes on {len(PAGES)} pages.")
+    finally:
+        window.close()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
-
+    with tempfile.TemporaryDirectory() as scratch:
+        data = Path(scratch) / "AudioDownloader"
+        data.mkdir()
+        (data / ".legacy_data_migrated").touch()
+        (data / "desktop-v3.json").write_text("{}", encoding="utf-8")
+        os.environ.update(APPDATA=scratch, LOCALAPPDATA=scratch,
+                          TUNELAB_LIBRARY_DB=str(data / "library.sqlite3"))
+        probe()

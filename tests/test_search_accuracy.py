@@ -136,7 +136,7 @@ class SoundCloudQueryTests(unittest.TestCase):
     def _build(self, catalogue, page=SC_PAGE):
         # yt-dlp cannot extract a DRM-protected track, which is what sends this
         # path to the page scrape in the first place.
-        with mock.patch.object(d, "yt_dlp", None), \
+        with mock.patch.object(d, "_mod_yt_dlp", return_value=None), \
                 mock.patch.object(d, "_http_get_json", return_value=catalogue), \
                 mock.patch("urllib.request.urlopen",
                            return_value=FakeResponse(page)):
@@ -161,7 +161,7 @@ class SoundCloudQueryTests(unittest.TestCase):
         # The other route into a YouTube search ("this link is protected, find
         # it") used to search the URL slug - and a SoundCloud handle is not an
         # artist, so YouTube returned whatever else shares the title.
-        with mock.patch.object(d, "yt_dlp", None), \
+        with mock.patch.object(d, "_mod_yt_dlp", return_value=None), \
                 mock.patch.object(d, "_http_get_json", return_value=None), \
                 mock.patch("urllib.request.urlopen",
                            return_value=FakeResponse(SC_PAGE)):

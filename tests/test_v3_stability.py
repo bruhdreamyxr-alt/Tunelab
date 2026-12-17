@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QLineEdit
 import download_queue as legacy
 import downloader as dl
 import library_db
+import v3_app
 import v3_queue
 from v3_library import Library, _read_history
 
@@ -46,6 +47,35 @@ class QueueStabilityTests(unittest.TestCase):
         panel = v3_queue.QueuePanel()
         self.addCleanup(panel.shutdown)
         return panel
+
+    def test_previous_queue_imports_once_and_does_not_resurrect_removed_items(self):
+        pending = [{"url": URL, "is_video": True}, {"url": URL + "2", "is_video": False}]
+        legacy._write_json_file(legacy.QUEUE_FILE, pending)
+        original = Path(legacy.QUEUE_FILE).read_bytes()
+        panel = self.panel()
+        self.assertEqual(panel.items.count(), 2)
+        self.assertEqual(panel._selected()["url"], URL)
+        self.assertTrue(panel._selected()["video"])
+        panel.remove.click()
+        panel.shutdown()
+        reopened = self.panel()
+        self.assertEqual(reopened.items.count(), 1)
+        self.assertEqual(reopened._selected()["url"], URL + "2")
+        self.assertFalse(reopened._selected()["video"])
+        self.assertEqual(Path(legacy.QUEUE_FILE).read_bytes(), original)
+        self.download.assert_not_called()
+
+    def test_packaged_preferences_use_old_values_until_desktop_settings_exist(self):
+        previous = self.folder / "ui_prefs.json"
+        current = self.folder / "desktop-v3.json"
+        previous.write_text('{"audio_format":"flac"}', encoding="utf-8")
+        with patch.object(sys, "frozen", True, create=True), \
+                patch.object(v3_app, "DATA", self.folder), \
+                patch.object(v3_app, "PREF_FILE", current):
+            self.assertEqual(v3_app.preferences(), {"audio_format": "flac"})
+            current.write_text('{"audio_format":"wav"}', encoding="utf-8")
+            self.assertEqual(v3_app.preferences(), {"audio_format": "wav"})
+        self.assertEqual(previous.read_text(encoding="utf-8"), '{"audio_format":"flac"}')
 
     def drain(self, panel):
         until = time.monotonic() + 5

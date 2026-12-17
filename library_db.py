@@ -18,6 +18,7 @@ import logging
 import os
 import sqlite3
 import threading
+from itertools import islice
 
 logger = logging.getLogger("universal_audio_studio.library_db")
 
@@ -130,7 +131,12 @@ def record(entry) -> bool:
         _close(conn)
 
 
-def entries(search="", limit=MAX_ENTRIES):
+def completed(entry):
+    """Old successful history entries may omit status entirely."""
+    return entry.get("status", "done") in ("done", "completed", "success")
+
+
+def entries(search="", limit=MAX_ENTRIES, *, completed_only=False):
     """All entries as the same dicts the JSON file served, newest first.
 
     *search* filters on title or URL (case-insensitive substring). Returns
@@ -150,7 +156,13 @@ def entries(search="", limit=MAX_ENTRIES):
             sql += (" WHERE title LIKE ? ESCAPE '\\' OR url LIKE ?"
                     " ESCAPE '\\'")
             params = [like, like]
-        sql += " ORDER BY completed_at DESC, url LIMIT ?"
+        sql += " ORDER BY completed_at DESC, url"
+        if completed_only:
+            # Stream the ordered rows until Recent has enough. Filtering after
+            # decoding keeps a missing legacy status distinct from an empty one.
+            rows = map(_row_to_entry, conn.execute(sql, params))
+            return list(islice(filter(completed, rows), int(limit)))
+        sql += " LIMIT ?"
         params.append(int(limit))
         rows = conn.execute(sql, params).fetchall()
         return [_row_to_entry(r) for r in rows]

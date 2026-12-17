@@ -1,64 +1,12 @@
-"""Audit WCAG contrast across every palette the app ships.
-
-Static: parses COLOR_THEMES with ast (no GUI, no ctk import), so it is safe
-to run anywhere and cannot leave fingerprints.
-
-The palettes live in ui_theme.py since the module split; they used to be read
-out of ui.py, which now only re-exports them. Rather than hardcode one
-filename, ask ui_theme where COLOR_THEMES is assigned and fall back to ui.py,
-so moving the palettes again does not silently turn this audit into a no-op
-that always exits 1.
-"""
-import ast
-import os
+"""Check the contrast of every built-in desktop palette without starting Qt."""
+from pathlib import Path
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ui_theme import COLOR_THEMES as themes, _contrast as ratio
 
-
-def _themes_from(*filenames):
-    """The literal COLOR_THEMES dict assigned at module level, or None."""
-    for filename in filenames:
-        path = os.path.join(REPO, filename)
-        if not os.path.isfile(path):
-            continue
-        with open(path, encoding='utf-8') as fh:
-            tree = ast.parse(fh.read(), path)
-        for node in tree.body:
-            if isinstance(node, ast.Assign):
-                for t in node.targets:
-                    if isinstance(t, ast.Name) and t.id == 'COLOR_THEMES':
-                        try:
-                            return ast.literal_eval(node.value)
-                        except ValueError:
-                            # Built by a call (dict(...)) rather than a literal.
-                            # Fall through and let the caller report it.
-                            return None
-    return None
-
-
-themes = _themes_from('ui_theme.py', 'ui.py')
 if not themes:
-    sys.exit('COLOR_THEMES not found in ui_theme.py or ui.py')
-
-
-def lum(col):
-    col = str(col).lstrip('#')
-    if len(col) == 3:
-        col = ''.join(c * 2 for c in col)
-    parts = []
-    for i in (0, 2, 4):
-        c = int(col[i:i + 2], 16) / 255
-        parts.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
-    r, g, b = parts
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def ratio(a, b):
-    la, lb = lum(a), lum(b)
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
+    sys.exit("No desktop themes found")
 
 
 # min: 4.5 = body text (WCAG 1.4.3), 3.0 = large text/icons/non-text UI
@@ -98,3 +46,6 @@ print(f"{len(themes)} palettes, {len(PAIRS)} pairs each "
 for name, fg, bkey, need, got in sorted(fails, key=lambda r: r[4]):
     print(f"  {name:<18} {fg} on {bkey}: {got:.2f} (want {need}) "
           f"{themes[name].get(fg)} on {themes[name].get(bkey)}")
+
+if fails:
+    sys.exit(1)

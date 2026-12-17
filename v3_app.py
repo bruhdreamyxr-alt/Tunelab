@@ -279,7 +279,7 @@ class Window(QMainWindow):
     def page(self,name):
         if name not in self.pages:
             if name == 'Library':
-                page = Library()
+                page = Library(self)
                 page.historyChanged.connect(self.home.refresh)
                 page.playRequested.connect(self.player.play)
                 page.reuseRequested.connect(self.reuse)

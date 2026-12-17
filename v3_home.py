@@ -458,9 +458,9 @@ class Home(QWidget):
             self.note.setText('No source link was saved for this file.')
 
     def refresh(self):
-        self.history = [e for e in _read_history() if e.get('status','done') in ('done','completed','success')]
+        self.history = _read_history(recent=True)
         if not self.search.text().strip():
-            self.show_tracks(self.history[:100], 'Your completed downloads will appear here.')
+            self.show_tracks(self.history, 'Your completed downloads will appear here.')
 
     def show_tracks(self, entries, message):
         self.tracks.clear()
@@ -497,7 +497,7 @@ class Home(QWidget):
             self.show_tracks([], 'Searching…')
             self.delay.start()
         else:
-            self.show_tracks(self.history[:100], 'Your completed downloads will appear here.')
+            self.show_tracks(self.history, 'Your completed downloads will appear here.')
 
     def find(self):
         self.delay.stop()

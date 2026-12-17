@@ -204,19 +204,9 @@ class UserDataDirTests(unittest.TestCase):
             self.assertEqual(download_queue._get_app_data_dir(),
                              os.path.join(appdata, "AudioDownloader"))
 
-    def test_ui_prefs_use_the_same_folder(self):
-        import ui  # lazy: importing ui pulls in customtkinter/tkinter
-
-        # __init__ would create a real Tk window, so bypass it.
-        window = object.__new__(ui.UniversalAudioStudio)
-        with self._simulate("darwin", self._MAC_HOME), \
-             mock.patch.object(sys, "frozen", True, create=True), \
-             mock.patch("os.makedirs"):
-            self.assertEqual(
-                window._get_pref_path(),
-                os.path.join(self._MAC_EXPECTED,
-                             ui.UniversalAudioStudio._PREF_FILENAME),
-            )
+    def test_desktop_prefs_use_the_same_folder(self):
+        import v3_app
+        self.assertEqual(os.fspath(v3_app.PREF_FILE.parent), download_queue.APP_DATA_DIR)
 
 
 if __name__ == "__main__":

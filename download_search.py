@@ -164,6 +164,8 @@ def _build_soundcloud_search_query(raw_input: str) -> Optional[str]:
                         if meta:
                             artist, title = meta['artist'], meta['title']
                         return f"ytsearch1:{artist} {title} official audio"
+    except _downloader.DownloadCancelled:
+        raise
     except Exception:
         pass
 
@@ -589,14 +591,22 @@ def _search_and_download_best(query_text: str, ydl_opts: dict,
 
     with _downloader._build_youtube_dl(ydl_opts) as ydl:
         for s_term, s_tokens in queries:
+            if _downloader.is_download_cancel_requested():
+                raise _downloader.DownloadCancelled()
             try:
                 # ytsearch3 (not 5): the SC-derived query is precise
                 # (artist+title+"official audio"), so the right result is almost
                 # always rank 1-2. Three candidates keep the scorer accurate while
                 # cutting YouTube search response size/parse time.
                 info = ydl.extract_info(f"ytsearch3:{s_term}", download=False)
+            except _downloader.DownloadCancelled:
+                raise
             except Exception:
+                if _downloader.is_download_cancel_requested():
+                    raise _downloader.DownloadCancelled()
                 continue
+            if _downloader.is_download_cancel_requested():
+                raise _downloader.DownloadCancelled()
             if not isinstance(info, dict):
                 continue
             entries = info.get('entries') or []

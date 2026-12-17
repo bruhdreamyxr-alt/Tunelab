@@ -51,10 +51,10 @@ class LazyOptionalDependencyTests(unittest.TestCase):
         )
 
     def test_importing_the_ui_pulls_in_no_heavy_dependency(self):
-        loaded = self._import_fresh("ui")
+        loaded = self._import_fresh("v3_app")
         self.assertEqual(
             [m for m in loaded if m in self.HEAVY], [],
-            "ui must not import these at module scope: %r" % (loaded,),
+            "v3_app must not import these at module scope: %r" % (loaded,),
         )
 
     def test_the_module_level_names_still_resolve_lazily(self):

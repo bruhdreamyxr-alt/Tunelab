@@ -2,20 +2,16 @@
 
 Guards the pieces that fail silently - a record() that swallows its own
 errors, a migration that would re-seed a long-lived library from the
-shorter JSON file, a sink that fires on the queue worker thread - plus
-the wiring that keeps the History page reading the database first.
+shorter JSON file, a sink that fires on the queue worker thread.
 """
 
 import json
 import os
-import pathlib
 import tempfile
 import unittest
 
 import download_queue
 import library_db
-
-PROJECT_DIR = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _entry(url="https://example.invalid/a", title="Song", **extra):
@@ -193,122 +189,6 @@ class HistorySinkTests(LibraryDbTestCase):
         with open(download_queue.HISTORY_FILE, encoding="utf-8") as fh:
             saved = json.load(fh)
         self.assertEqual(saved[0]["title"], "Still saved")
-
-
-class HistoryPageWiringTests(unittest.TestCase):
-    """The History page reads the library first and prunes/clears both."""
-
-    @staticmethod
-    def _page():
-        return (PROJECT_DIR / "pages" / "history.py").read_text(
-            encoding="utf-8")
-
-    def test_the_page_reads_the_library_with_a_json_fallback(self):
-        src = self._page()
-        self.assertIn("library_db.ensure_migrated(records)", src)
-        self.assertIn("rows = library_db.entries()", src)
-        self.assertIn("if rows is not None:", src)
-        self.assertIn("        return records", src)
-
-    def test_refresh_and_missing_count_go_through_the_helper(self):
-        src = self._page()
-        self.assertIn("history = self._history_entries()", src)
-        self.assertIn("history = self._history_entries() or []", src)
-
-    def test_prune_and_clear_cover_both_stores(self):
-        src = self._page()
-        self.assertIn("library_db.prune_missing()", src)
-        self.assertIn("library_db.clear()", src)
-
-    def test_the_queue_manager_attaches_the_sink(self):
-        src = (PROJECT_DIR / "pages" / "queue.py").read_text(
-            encoding="utf-8")
-        self.assertIn("download_queue.set_history_sink(library_db.record)",
-                      src)
-
-
-class HistoryGalleryTests(unittest.TestCase):
-    """The History page's video-only gallery view.
-
-    The gallery fails silently in three specific ways: an undeclared
-    history_view pref that snaps back to List every launch (the _load_prefs
-    filter), a branch that renders tiles *and* list rows on top of each
-    other, and thumbnail work that blocks the UI thread or reaches for the
-    network. All three are pinned here.
-    """
-
-    @staticmethod
-    def _page():
-        return (PROJECT_DIR / "pages" / "history.py").read_text(
-            encoding="utf-8")
-
-    @classmethod
-    def _method(cls, name):
-        src = cls._page()
-        start = src.index("    def %s(" % name)
-        end = src.find("\n    def ", start + 1)
-        return src[start:end if end != -1 else None]
-
-    def test_the_view_choice_is_declared_so_it_survives_a_restart(self):
-        ui_src = (PROJECT_DIR / "ui.py").read_text(encoding="utf-8")
-        self.assertIn('"history_view": "list",', ui_src)
-
-    def test_the_toggle_persists_and_repaints(self):
-        build = self._method("build_history_view")
-        self.assertIn('values=["List", "Gallery"]', build)
-        body = self._method("_on_history_view_toggled")
-        self.assertIn('self._set_pref("history_view", choice)', body)
-        self.assertIn("self._refresh_history_view(force=True)", body)
-
-    def test_the_gallery_branch_returns_before_the_list_rows(self):
-        body = self._method("_refresh_history_view")
-        call = body.index("self._render_history_gallery(shown)")
-        rows = body.index("for idx, entry in enumerate(shown)")
-        self.assertLess(call, rows)
-        # Without the return the list rows draw on top of the tiles.
-        self.assertIn("return", body[call:rows])
-
-    def test_posters_are_local_lazy_and_marshalled_to_the_ui_thread(self):
-        grid = self._method("_render_history_gallery")
-        self.assertIn("self._start_worker", grid)
-        loader = self._method("_load_gallery_thumbs")
-        self.assertIn("downloader.extract_video_thumbnail(path)", loader)
-        self.assertIn("downloader.extract_audio_artwork(path)", loader)
-        # Only the main thread may touch Tk: the images land in one after(0)
-        # batch behind winfo_exists guards, so a tile destroyed mid-load
-        # (page switch, refresh) is simply skipped. Batched, not one
-        # callback per tile: N separate wakes each paint an intermediate
-        # grid state, which reads as flicker.
-        self.assertIn("self.after(0, _apply)", loader)
-        self.assertIn(".winfo_exists()", loader)
-        # Local files only: nothing here fetches remotely.
-        self.assertNotIn("urllib", loader)
-        self.assertNotIn("urlopen", loader)
-
-    def test_the_classifier_reads_the_real_file_not_the_flag(self):
-        # The reported bug: tiles showed the word "Video" instead of a
-        # poster, because existing history rows record .mp4 downloads with
-        # is_video false and some rows store a folder as filepath. The
-        # extension decides; the flag only breaks ties.
-        src = self._page()
-        self.assertIn("_GALLERY_VIDEO_EXTS", src)
-        self.assertIn("_GALLERY_AUDIO_EXTS", src)
-        kind = self._method("_entry_video_kind")
-        self.assertLess(kind.index("in self._GALLERY_AUDIO_EXTS"),
-                        kind.index('entry.get("is_video")'))
-        self.assertLess(kind.index("in self._GALLERY_VIDEO_EXTS"),
-                        kind.index('entry.get("is_video")'))
-        # Folder filepath rows resolve to the media file inside them.
-        resolved = self._method("_entry_resolved_path")
-        self.assertIn("downloader.pick_produced_media_file(path)", resolved)
-        # Tiles ask for the resolved path and the kind, never the raw flag.
-        tile = self._method("_build_gallery_tile")
-        self.assertIn("vid = self._entry_video_path(entry)", tile)
-        self.assertIn('self._entry_video_kind(entry) == "video"', tile)
-
-    def test_a_failed_grab_says_so_instead_of_hanging(self):
-        loader = self._method("_load_gallery_thumbs")
-        self.assertIn('"No preview"', loader)
 
 
 if __name__ == "__main__":

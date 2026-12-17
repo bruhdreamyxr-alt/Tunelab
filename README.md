@@ -1,8 +1,7 @@
-# TuneLab 3.0 desktop preview
+# TuneLab 3.0
 
-Run `python main.py` to open the PySide6 desktop or `python main.py --classic`
-to use the previous CustomTkinter interface. Close the running window before
-switching interfaces. An existing installation is unaffected by a source run.
+Run `python main.py` to open TuneLab's PySide6 desktop. The previous
+interface has been retired. Existing downloads and preferences stay on disk.
 
 ## Desktop
 
@@ -33,38 +32,17 @@ Ctrl+F for search, and Ctrl+Enter to start a batch from Download.
 
 The desktop saves preferences in `desktop-v3.json`, pending jobs in a
 separate table in `library.sqlite3`, and library organization in
-`library.sqlite3.ini`. On first launch it imports the classic pending queue
-without clearing it. Avoid starting the same pending job in both interfaces.
+`library.sqlite3.ini`. On first launch it imports pending jobs from earlier
+versions without clearing the original queue.
 Transfers run one at a time. Cancel keeps the job queued for a fresh start.
 
 Run `python tools/shoot_v3.py` to render all six pages at 960 × 640 in
 `_shots/v3`. The images include your local media titles and folder names.
 
-## Classic interface
-
-TuneLab is a Windows desktop app for downloading audio and video from the web,
-managing a download queue and history, editing media tags, remixing audio
-(slowed + reverb), converting After Effects projects/presets across versions,
-and keeping itself up to date.
-
-### Features
-
-- **Downloader**: paste a URL or search text; download audio (MP3) or video (MP4);
-  inline status, progress in the taskbar, embedded preview, cancel.
-- **Queue**: batch downloads with reorder/skip/retry, persisted across restarts.
-- **History**: SQLite-backed, searchable, sortable, list/gallery views, re-download,
-  prune missing files.
-- **Studio**: slowed + reverb remix with speed/reverb sliders and export.
-- **AEP Converter**: convert `.aep` projects and `.ffx` presets for After
-  Effects 2020–2026. A best-effort option can attempt otherwise-blocked
-  project version stamps, but newer structures are not migrated and the
-  resulting copy may not open in the target release; the original is preserved.
-- **Update Center**: app updates (GitHub releases), yt-dlp engine updates,
-  skip/undo skip, release notes browser.
-- **Appearance & Performance**: color themes (incl. custom palette), sidebar/motion
-  prefs, aria2 tuning, fragment concurrency, cache clearing.
-
 ## Run from source
+
+Use Python 3.14 on Windows. Studio and media conversion use FFmpeg and
+FFprobe. Put the executables in the project directory or on your PATH.
 
 ```
 python -m venv .venv
@@ -75,7 +53,9 @@ python -m venv .venv
 ## Tests
 
 ```
-.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m unittest discover -s tests
+.venv\Scripts\python tools/probe_theme_follow.py
+.venv\Scripts\python tools/audit_contrast.py
 ```
 
 ## Build

@@ -40,33 +40,21 @@ a = Analysis(
         ('ffprobe.exe', '.'),
         ('yt-dlp.exe', '.'),
         (_UPDATE_HELPER, '.'),
-        # The app's own icon, next to the executable so ui.py can find it in a
-        # frozen build (sys._MEIPASS). The .exe gets its icon from icon= below.
+        # Qt loads the icon from the bundle root and arrows from assets/.
         ('assets/tune_lab.png', '.'),
         ('assets/tune_lab.ico', '.'),
         ('assets/chevron.svg', 'assets'),
         ('assets/up.svg', 'assets'),
     ] + _ARIA2_DATAS + _FFPLAY_DATAS,
     hiddenimports=[
-        # The theme/icon primitives and the queue list widget were split out of
-        # ui.py, and the pages/ package holds the extracted page mixins. All of
-        # them are imported with literal `from ... import ...`, so static
-        # analysis follows them, but they are listed explicitly so a frozen
-        # build that somehow missed them fails loudly here rather than at
-        # the user's first click.
-        'ui_theme',
-        'ui_widgets',
-        'pages.queue',
-        'pages.history',
-        'pages.updates',
-        'library_db',
+        # Both the normal and diagnostic entry points need the Qt desktop.
+        'v3_app',
         'yt_dlp',
         'yt_dlp.postprocessor.embedthumbnail',
         'yt_dlp.postprocessor.ffmpeg',
         'yt_dlp.networking._curlcffi',
         'curl_cffi',
         'curl_cffi.requests',
-        'customtkinter',
         'pedalboard',
         'soundfile',
         'sounddevice',
@@ -78,21 +66,14 @@ a = Analysis(
         # reader). Imported lazily via aep_convert at conversion time, so the
         # static analysis cannot follow it — same story as PIL/pedalboard.
         'py_aep',
-        # downloader.py and ui.py resolve these through
-        # importlib.import_module(<variable>), which PyInstaller's static
-        # analysis cannot follow - it only follows literal `import x` and a
-        # literal import_module(). Without them here a frozen build imports
-        # fine and then fails at runtime, the first time the user tags a file
-        # or draws an icon. Keep this list in step with the names
-        # _optional_import() / _lazy_import_pil() are called with.
+        # Lazy downloader imports for artwork and audio processing.
         'PIL.Image',
-        'PIL.ImageDraw',
         'pedalboard.io',
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['tkinter', '_tkinter', 'customtkinter', 'darkdetect'],
     noarchive=False,
     optimize=0,
 )
@@ -108,7 +89,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    console=False,
+    console=bool(_PROBE),
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

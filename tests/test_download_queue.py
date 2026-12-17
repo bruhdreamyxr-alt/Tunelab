@@ -1,20 +1,6 @@
-"""Regression guards for DownloadQueue's public surface.
-
-ui.py reads `is_running` in three places, but DownloadQueue only ever
-exposed the private `_running`, so every queue action raised AttributeError
-in the packaged app (where the traceback goes nowhere). The surface test
-below makes that class of mistake impossible to reintroduce: every
-attribute ui.py reads off the queue must actually exist.
-
-The lifecycle tests cover exactly what ui.py depends on: is_running is
-False before start(), True while the worker is busy, and False again once
-the queue drains.
-"""
+"""Regression tests for queue persistence and worker lifecycle."""
 import json
 import os
-import pathlib
-import queue as stdlib_queue  # its members (Queue, Empty) are not queue-manager API
-import re
 import shutil
 import tempfile
 import threading
@@ -24,32 +10,6 @@ from unittest import mock
 
 import download_queue
 from download_queue import DownloadQueue, QueueItem
-
-_REPO = pathlib.Path(__file__).resolve().parents[1]
-
-
-def _queue_attributes_read_by_ui() -> set[str]:
-    """Every name the UI resolves on the queue manager, as a set of strings.
-
-    The queue/history pages live in pages/, so the corpus is those plus
-    ui.py - otherwise an attribute used only after the extraction would
-    fall out of the guard's view.
-    """
-    source = "\n".join(
-        (_REPO / name).read_text(encoding="utf-8")
-        for name in ("ui.py", "pages/queue.py", "pages/history.py")
-    )
-    names = set(re.findall(r"_queue_manager\.(\w+)", source))
-    # ui.py also binds the manager to a local `queue` inside _enqueue_urls;
-    # those matches collide with `import queue` (stdlib) uses such as
-    # queue.Queue, so anything the stdlib module provides is not queue API.
-    aliases = set(re.findall(r"(\w+)\s*=\s*self\._queue_manager\b", source))
-    for alias in aliases:
-        pattern = r"(?<![\w.])%s\.(\w+)" % alias
-        names |= {n for n in re.findall(pattern, source)
-                  if not hasattr(stdlib_queue, n)}
-    return names
-
 
 def _make_queue(save_folder, download_fn=None) -> DownloadQueue:
     q = DownloadQueue(
@@ -120,21 +80,6 @@ class QueueRowActionTests(unittest.TestCase):
         self.q.skip(1)
         self.assertEqual(self.q.retry_failed(), 1)
         self.assertEqual(self.q.items[1].status, "pending")
-
-
-class QueueSurfaceTests(unittest.TestCase):
-    def test_ui_only_reads_attributes_the_queue_actually_has(self):
-        names = _queue_attributes_read_by_ui()
-        # The bug this test exists for: ui.py called is_running before it was
-        # ever implemented, and nothing in the test-suite looked at that seam.
-        self.assertIn("is_running", names)
-        q = _make_queue("")
-        for name in sorted(names):
-            self.assertTrue(
-                hasattr(q, name),
-                "ui.py reads the queue's %r, but DownloadQueue has no "
-                "such attribute" % name,
-            )
 
 
 class IsRunningLifecycleTests(unittest.TestCase):

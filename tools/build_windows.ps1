@@ -147,17 +147,8 @@ if ($SkipTests) {
     # all. The tests now cover that specific shape, but pyflakes catches the
     # whole undefined-name class for free, so run it here too.
     #
-    # Only 'undefined name' is a build failure. Unused-import reports are
-    # deliberately not: ui.py re-exports names from ui_theme.py on purpose
-    # (existing code and a test both reach them through `ui.`), and the
-    # mutagen imports are availability probes - importing the submodule is how
-    # the code confirms it exists before using it.
-    $linted = @(
-        'main.py', 'ui.py', 'ui_widgets.py',
-        'v3_app.py', 'v3_design.py', 'v3_home.py', 'v3_queue.py',
-        'v3_library.py', 'v3_tools.py', 'v3_live.py', 'v3_updates.py',
-        'downloader.py', 'download_queue.py', 'updater.py', 'tag_editor.py'
-    )
+    # Scan root app modules, including extracted download helpers and all Qt pages.
+    $linted = (Get-ChildItem -File -Filter '*.py').Name
     $lint = (& $Python -m pyflakes @linted 2>&1 | Where-Object {
         $_ -match 'undefined name'
     })

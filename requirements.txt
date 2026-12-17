@@ -3,8 +3,6 @@
 # Every pin below has a cp314 win_amd64 wheel - the interpreter the app is
 # built and tested with.
 PySide6==6.12.1
-customtkinter==6.0.0
-darkdetect==0.8.0
 numpy==2.5.0
 pillow==13.0.0
 soundfile==0.14.0          # bundles libsndfile
