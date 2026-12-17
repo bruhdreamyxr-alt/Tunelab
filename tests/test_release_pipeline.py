@@ -297,10 +297,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("tools/get_version.py", release_job)
 
     def test_release_uses_current_release_notes(self):
+        from version import __version__
+
         workflow = _read(".github/workflows/release.yml")
         self.assertIn("body_path: RELEASE_NOTES.md", workflow)
         notes = _read("RELEASE_NOTES.md")
-        self.assertIn("TuneLab 2.10.1", notes)
+        self.assertEqual(notes.splitlines()[0], f"# TuneLab {__version__}")
         self.assertIn("After Effects 2020-2026", notes)
 
     def test_current_workflow_does_not_create_legacy_drive_manifest(self):
