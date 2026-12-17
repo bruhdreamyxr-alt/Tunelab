@@ -55,7 +55,8 @@ class StartupTests(unittest.TestCase):
             events.append("instance-check")
             return False
 
-        with mock.patch.dict(sys.modules, {"ui": fake_ui}), \
+        with mock.patch.object(sys, "argv", ["main.py", "--classic"]), \
+                mock.patch.dict(sys.modules, {"ui": fake_ui}), \
                 mock.patch.object(main, "_focus_running_instance",
                                   side_effect=check_instance):
             main.run()

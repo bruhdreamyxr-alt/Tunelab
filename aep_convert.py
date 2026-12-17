@@ -174,10 +174,15 @@ def target_compatibility_issue(version: str, year: int) -> Optional[str]:
         return None
     for feature, first_major in _PROJECT_LAYOUT_STARTS.items():
         if (source_major >= first_major) != (target_major >= first_major):
+            source_year = _YEAR_BY_MAJOR.get(source_major, source_major)
+            target_year = _YEAR_BY_MAJOR.get(target_major, target_major)
+            feature_year = _YEAR_BY_MAJOR.get(first_major, first_major)
             return (
-                "AE %d introduced a different %s layout; the converter "
-                "cannot safely relabel across that change."
-                % (first_major, feature)
+                "AE %d introduced a different %s layout. A direct relabel "
+                "from AE %d to AE %d is blocked because the target may not "
+                "open the result; this converter cannot migrate that project "
+                "structure."
+                % (feature_year, feature, source_year, target_year)
             )
     return None
 
@@ -351,15 +356,17 @@ def _guard_destination(src_path: str, dest: str) -> None:
 
 
 def convert(src_path: str, year: int,
-            out_path: Optional[str] = None) -> dict:
+            out_path: Optional[str] = None,
+            allow_unsafe: bool = False) -> dict:
     """Relabel *src_path* for AE *year*; return a result dict for the UI.
 
     The dict carries ``src_version`` (what the file said), ``year``,
     ``target`` (the version written) and ``out_path``. Anything going
     wrong raises :class:`AepError` with a user-showable message - including
     py_aep's own refusal to relabel across the AE 23 layer record or the AE
-    17 folder id, which we deliberately let through unchanged. ``.ffx``
-    presets dispatch to :func:`_convert_ffx`, which needs no py_aep.
+    17 folder id. ``allow_unsafe`` permits a best-effort header rewrite when
+    py_aep refuses a layout change; it does not migrate newer project features.
+    ``.ffx`` presets dispatch to :func:`_convert_ffx`, which needs no py_aep.
     """
     if year not in TARGET_VERSIONS:
         raise AepError("No converter target for %r." % (year,))
@@ -380,13 +387,26 @@ def convert(src_path: str, year: int,
     src_version = str(app.version)
     dest = out_path or output_path_for(src_path, year)
     _guard_destination(src_path, dest)
+    best_effort = False
     try:
         app.version = target
     except ValueError as exc:
-        # py_aep's own guard: a relabel no After Effects would open.
-        raise AepError(
-            "That conversion is not possible: %s" % exc
-        ) from exc
+        if not allow_unsafe:
+            raise AepError(
+                "That conversion is not possible: %s" % exc
+            ) from exc
+        try:
+            # py_aep blocks known format-layout changes. This opt-in route
+            # changes only the version and compatibility stamps; it cannot
+            # migrate data structures or features from the source release.
+            app._head.version = target
+            app._head.sync_file_format_version()
+            best_effort = True
+        except Exception as force_exc:
+            raise AepError(
+                "Could not apply the best-effort version stamp (%s)."
+                % force_exc
+            ) from force_exc
     except Exception as exc:
         raise AepError("Could not re-stamp the project (%s)." % exc) from exc
     try:
@@ -395,7 +415,8 @@ def convert(src_path: str, year: int,
         raise AepError("Could not write %s (%s)."
                        % (os.path.basename(dest), exc)) from exc
     return {"src_version": src_version, "year": year,
-            "target": target, "out_path": dest}
+            "target": target, "out_path": dest,
+            "best_effort": best_effort}
 
 
 def _convert_ffx(src_path: str, year: int,

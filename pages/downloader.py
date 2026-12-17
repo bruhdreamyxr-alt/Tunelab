@@ -143,6 +143,7 @@ class DownloaderPageMixin:
             row = getattr(self, "_progress_row", None)
             pill = getattr(self, "_status_pill", None)
             context = getattr(self, "dl_context_frame", None)
+            discover_card = getattr(self, "_dl_discover_card", None)
             if row is None:
                 return
             try:
@@ -159,15 +160,22 @@ class DownloaderPageMixin:
                         self._track_search_after = None
                     if context is not None and context.winfo_manager():
                         context.pack_forget()
+                    if (discover_card is not None
+                            and discover_card.winfo_manager()):
+                        discover_card.pack_forget()
                     if pill is not None and pill.winfo_manager():
                         pill.pack_forget()
                     if not row.winfo_manager():
-                        row.pack(fill="x", padx=UITheme.PAD_X,
-                                 pady=(0, UITheme.RHYTHM))
+                        row.pack(
+                            before=getattr(self.btn_download, "master", None),
+                            fill="x", padx=20, pady=(0, UITheme.RHYTHM),
+                        )
                 else:
                     if pill is not None and not pill.winfo_manager():
-                        pill.pack(before=row, padx=UITheme.PAD_X,
-                                  pady=(0, UITheme.RHYTHM))
+                        pill.pack(
+                            before=getattr(self.btn_download, "master", None),
+                            padx=20, pady=(0, UITheme.RHYTHM),
+                        )
                     if row.winfo_manager():
                         row.pack_forget()
                     if (context is not None
@@ -175,6 +183,10 @@ class DownloaderPageMixin:
                         context.pack(
                             fill="both", expand=True, padx=UITheme.PAD_X,
                             pady=(UITheme.RHYTHM, 8))
+                    if (discover_card is not None
+                            and not discover_card.winfo_manager()):
+                        discover_card.pack(
+                            fill="x", padx=20, pady=(8, 18))
                         self._schedule_track_search()
             except Exception:
                 logger.debug("Could not toggle the progress row",
@@ -213,6 +225,9 @@ class DownloaderPageMixin:
         except Exception:
             pass
         self._show_progress_row(not enabled)
+        refresh_preview = getattr(self, "_refresh_download_queue_preview", None)
+        if callable(refresh_preview):
+            self.after(0, refresh_preview)
 
     def _sync_clear_btn(self):
         """Show the inline ✕ only while the URL box has text."""
@@ -243,9 +258,8 @@ class DownloaderPageMixin:
         if (not self._progress_row.winfo_manager()
                 and not self._status_pill.winfo_manager()):
             self._status_pill.pack(
-                before=self.save_folder_lbl.master,
-                pady=(0, UITheme.RHYTHM),
-                padx=UITheme.PAD_X,
+                before=getattr(self.btn_download, "master", None),
+                pady=(0, UITheme.RHYTHM), padx=20,
             )
         if (not self._progress_row.winfo_manager()
                 and self.dl_status.cget("text") != status):
@@ -298,13 +312,6 @@ class DownloaderPageMixin:
             450, lambda: self._start_track_search(
                 raw, generation, provider_key))
 
-    def _use_track_search_example(self, query: str):
-        """Put a sample discovery query in the input and start its search."""
-        self.url_entry.delete(0, "end")
-        self.url_entry.insert(0, query)
-        self.url_entry.focus_set()
-        self._on_url_changed()
-
     def _on_track_search_provider_change(self, _value=None):
         self._schedule_track_search()
 
@@ -346,11 +353,12 @@ class DownloaderPageMixin:
         self.dl_context_hint.configure(text=message)
         for child in self.dl_search_results.winfo_children():
             child.destroy()
+        self._hide_download_search_results()
         if self.url_entry.get().strip():
             self.dl_discovery_empty.pack_forget()
-            self.dl_search_results.pack(fill="x")
+            self.dl_context_hint.pack(fill="x", pady=(0, 8))
         else:
-            self.dl_search_results.pack_forget()
+            self.dl_context_hint.pack(fill="x", pady=(0, 8))
             self.dl_discovery_empty.pack(
                 fill="x", expand=False, pady=(2, 0))
 
@@ -368,7 +376,6 @@ class DownloaderPageMixin:
         for child in self.dl_search_results.winfo_children():
             child.destroy()
         self.dl_discovery_empty.pack_forget()
-        self.dl_search_results.pack(fill="x")
         provider_title = (
             "SoundCloud" if provider == "soundcloud" else "YouTube")
         self.dl_context_title.configure(text=f"{provider_title} results")
@@ -376,14 +383,18 @@ class DownloaderPageMixin:
             self.dl_context_hint.configure(
                 text=(f"{provider_title} search is unavailable right now. "
                       "You can still paste a link."))
+            self.dl_context_hint.pack(fill="x", pady=(0, 8))
+            self._hide_download_search_results()
             return
         if not results:
             self.dl_context_hint.configure(
                 text=(f"No {provider_title} matches found. Try another title "
                       "or paste a link."))
+            self.dl_context_hint.pack(fill="x", pady=(0, 8))
+            self._hide_download_search_results()
             return
-        self.dl_context_hint.configure(
-            text=f"{len(results)} matches · Choose a track to use its link.")
+        self.dl_context_hint.pack_forget()
+        self._show_download_search_results()
         palette = getattr(self, "_palette", {}) or {}
         for index, result in enumerate(results, start=1):
             row = ctk.CTkFrame(
@@ -407,11 +418,15 @@ class DownloaderPageMixin:
             text_frame.pack(side="left", fill="x", expand=True,
                             padx=(2, 8), pady=7)
             title_label = ctk.CTkLabel(
-                text_frame, text=result["title"], font=UITheme.F(12, "bold"),
-                anchor="w", justify="left", wraplength=360,
+                text_frame, text=result["title"], font=UITheme.F(10, "bold"),
+                anchor="w", justify="left", wraplength=180,
             )
             setattr(title_label, "_theme_roles", {"text_color": "text"})
             title_label.pack(fill="x")
+            self._bind_responsive_wraplength(
+                text_frame, title_label, maximum=250, minimum=90,
+                horizontal_inset=4,
+            )
             details = [str(result.get("uploader") or provider_title)]
             duration = result.get("duration")
             if isinstance(duration, (int, float)) and duration >= 0:
@@ -424,14 +439,19 @@ class DownloaderPageMixin:
                     duration_text = f"{seconds // 60}:{seconds % 60:02}"
                 details.append(duration_text)
             details_label = ctk.CTkLabel(
-                text_frame, text=" · ".join(details), font=UITheme.F(10),
+                text_frame, text=" · ".join(details), font=UITheme.F(9),
                 text_color=palette.get("sub", "#95a5a6"),
-                anchor="w", wraplength=360,
+                anchor="w", wraplength=180,
             )
             setattr(details_label, "_theme_roles", {"text_color": "sub"})
             details_label.pack(fill="x")
+            self._bind_responsive_wraplength(
+                text_frame, details_label, maximum=250, minimum=90,
+                horizontal_inset=4,
+            )
             select = ctk.CTkButton(
-                row, text="Use track", width=92, height=UITheme.H_SM,
+                row, text="Use", width=52, height=UITheme.H_SM,
+                font=UITheme.F(9),
                 command=lambda item=result: self._use_track_search_result(item),
             )
             select.pack(side="right", padx=10, pady=8)
@@ -536,6 +556,7 @@ class DownloaderPageMixin:
             self.after(0, lambda: self._finalize_download(None, err))
 
     def _finalize_download(self, folder, err):
+        self._flush_download_ui_updates()
         # Cancel any pending timeout.
         tid = getattr(self, "_dl_timeout_id", None)
         if tid is not None:
@@ -613,6 +634,9 @@ class DownloaderPageMixin:
             downloader.open_in_file_manager(str(folder))
             self._save_direct_download_to_history(folder, err,
                 filepath=self._last_downloaded_file, is_video=self._last_dl_was_video)
+            refresh_recent = getattr(self, "_refresh_home_recent", None)
+            if callable(refresh_recent):
+                refresh_recent(force=True)
             name = os.path.basename(self._last_downloaded_file or "") or "Download complete"
             self.show_toast(f"Saved  {name}", "success")
         self.title("TuneLab")
@@ -633,7 +657,7 @@ class DownloaderPageMixin:
             except Exception:
                 pass
 
-        self.after(0, _apply)
+        self._queue_download_ui_update("download_progress", _apply)
 
     def _bump_completion_badge(self):
         """Count downloads that finished while the window was unfocused."""

@@ -38,7 +38,7 @@ logger = logging.getLogger("universal_audio_studio.updater")
 #
 # To point updates at a different repository, change GITHUB_REPO below.
 # ---------------------------------------------------------------------------
-GITHUB_REPO = "bruhdreamyxr-alt/path"
+GITHUB_REPO = "bruhdreamyxr-alt/Tunelab"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 # Used only as a fallback, when the newest Release carries no self-update ZIP.

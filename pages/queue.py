@@ -75,6 +75,9 @@ class QueuePageMixin:
                 self._refresh_tag_target()
                 self.update_dl_status(f"Downloaded: {os.path.basename(str(item.filepath) if item.filepath else '')}", "#2ecc71")
                 self._bump_completion_badge()
+                refresh_recent = getattr(self, "_refresh_home_recent", None)
+                if callable(refresh_recent):
+                    refresh_recent(force=True)
         self.after(0, _do)
         # This callback runs on the queue worker thread; never touch Tk directly.
         self.after(0, self._refresh_queue_tab)
@@ -105,6 +108,9 @@ class QueuePageMixin:
 
     def _refresh_queue_tab(self):
         try:
+            refresh_home = getattr(self, "_refresh_download_queue_preview", None)
+            if callable(refresh_home):
+                refresh_home()
             self._rebuild_queue_list()
         except Exception:
             pass
@@ -355,47 +361,6 @@ class QueuePageMixin:
             self._queue_manager.cancel()
             self._refresh_queue_tab()
 
-    def _queue_selected_index(self):
-        """Index of the highlighted queue row, or None when nothing is selected."""
-        try:
-            selection = self.queue_rows.curselection()
-        except Exception:
-            return None
-        if not selection:
-            return None
-        return int(selection[0])
-
-    def _queue_skip_selected(self):
-        index = self._queue_selected_index()
-        if index is None:
-            self.show_toast("Select a queue item first.", "info")
-            return
-        self._init_queue_manager()
-        if self._queue_manager and self._queue_manager.skip(index):
-            self._refresh_queue_tab()
-
-    def _queue_move_selected(self, delta: int):
-        index = self._queue_selected_index()
-        if index is None:
-            self.show_toast("Select a queue item first.", "info")
-            return
-        self._init_queue_manager()
-        if not (self._queue_manager and self._queue_manager.move(index, delta)):
-            # The only reason a waiting item cannot move is its neighbour, and
-            # the only neighbour that cannot move is the one in flight.
-            self.show_toast("Only waiting items can be reordered.", "info")
-            return
-        self._refresh_queue_tab()
-        try:
-            self.queue_rows.select_set(index + delta)
-        except Exception:
-            pass
-
-    def _queue_clear(self):
-        if self._queue_manager:
-            self._queue_manager.clear()
-            self._refresh_queue_tab()
-
     def _queue_clear_completed(self):
         """Remove all done/failed/skipped items from the queue."""
         if not self._queue_manager:
@@ -421,13 +386,3 @@ class QueuePageMixin:
         for idx in reversed(sel):
             self._queue_manager.remove_at(idx)
         self._refresh_queue_tab()
-
-    def _queue_retry_failed(self):
-        if not self._queue_manager:
-            return
-        reset = self._queue_manager.retry_failed()
-        if reset:
-            self._refresh_queue_tab()
-            self.show_toast(f"Retrying {reset} item(s)", "success")
-        else:
-            self.show_toast("No failed items to retry", "info")

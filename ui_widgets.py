@@ -915,12 +915,22 @@ class UiSplitsMixin:
             rb.grid(row=i // 4, column=i % 4, padx=(0, 8), pady=(0, 4),
                     sticky="w")
             self.aep_year_buttons.append((_yr, rb))
+        self.aep_best_effort_var = tk.BooleanVar(value=False)
+        best_effort_toggle = ctk.CTkCheckBox(
+            tgt_card,
+            text="Allow best-effort downgrades across format changes",
+            variable=self.aep_best_effort_var,
+            command=self._on_aep_best_effort_change,
+            text_color=palette.get("text", "#ecf0f1"))
+        setattr(best_effort_toggle, "_theme_roles", {"text_color": "text"})
+        best_effort_toggle.pack(anchor="w", padx=16, pady=(0, 8))
+        self.aep_best_effort_toggle = best_effort_toggle
         compatibility_note = ctk.CTkLabel(
             tgt_card,
-            text="Compatibility checks catch known format blockers only. "
-                 "Newer project features are not migrated and may not work "
-                 "in the target version. Test the converted copy in After "
-                 "Effects; your original stays untouched.",
+            text="Best-effort mode only changes version/format stamps; it "
+                 "does not migrate newer project structures or features. "
+                 "The target may fail to open the result. Test a converted "
+                 "copy in After Effects; your original stays untouched.",
             font=UITheme.F(11), anchor="w", wraplength=640, justify="left",
             text_color=palette.get("warning", UITheme.COLOR_WARNING))
         setattr(compatibility_note, "_theme_roles", {"text_color": "warning"})
@@ -1134,6 +1144,8 @@ class UiSplitsMixin:
         import aep_convert  # local module
 
         buttons = getattr(self, "aep_year_buttons", [])
+        best_effort_var = getattr(self, "aep_best_effort_var", None)
+        allow_unsafe = bool(best_effort_var.get()) if best_effort_var else False
         versions = getattr(self, "aep_src_versions", []) or (
             [version] if version else [])
         issues = {}
@@ -1146,12 +1158,16 @@ class UiSplitsMixin:
                     break
             issues[year] = issue
         for year, button in buttons:
-            button.configure(state="disabled" if issues[year] else "normal")
+            button.configure(
+                state="disabled" if issues[year] and not allow_unsafe
+                else "normal")
 
-        available = [year for year, issue in issues.items() if not issue]
+        available = [
+            year for year, issue in issues.items()
+            if not issue or allow_unsafe]
         current = self._aep_target_year()
         self._aep_target_compatible = (
-            not issues.get(current) if issues else True)
+            (not issues.get(current) or allow_unsafe) if issues else True)
         if available:
             if current not in available:
                 current = min(available, key=lambda year: abs(year - current))
@@ -1182,14 +1198,31 @@ class UiSplitsMixin:
                     else "Choose a source file to check target compatibility.")
         elif not reason:
             help_text = "No known project-layout conflict for this source."
+        elif allow_unsafe:
+            help_text = (
+                "Best-effort enabled for targets %s. The file may not open "
+                "in the target version; the original is unchanged."
+                % ", ".join(disabled_years)
+            )
         elif not available:
-            help_text = "No listed target is compatible. " + reason
+            help_text = (
+                "No listed target is compatible. Enable best-effort mode to "
+                "try a version-stamp rewrite; the result may not open. %s"
+                % reason
+            )
         else:
             disabled = ", ".join(
                 str(year) for year, issue in issues.items() if issue)
-            help_text = ("Unavailable targets: %s. %s"
+            help_text = ("Unavailable targets: %s. Enable best-effort mode "
+                         "to try a version-stamp rewrite; the result may not "
+                         "open. %s"
                          % (disabled, reason))
         self.aep_target_help.configure(text=help_text)
+
+    def _on_aep_best_effort_change(self):
+        version = getattr(self, "aep_src_lbl_version", "")
+        self._update_aep_target_compatibility(version)
+        self._refresh_aep_dest_label()
 
     def _aep_missing_dependency(self, message):
         """Show the py-aep install dialog; keep the version line short."""
@@ -1270,6 +1303,9 @@ class UiSplitsMixin:
             self.show_toast("Pick a project or preset first.", "warning")
             return
         year = self._aep_target_year()
+        allow_unsafe = bool(
+            getattr(self, "aep_best_effort_var", None)
+            and self.aep_best_effort_var.get())
         self.aep_busy = True
         try:
             self.aep_convert_btn.configure(text="Converting...")
@@ -1281,9 +1317,10 @@ class UiSplitsMixin:
             pass
         self._start_worker(
             lambda selected_paths=tuple(paths):
-                self._aep_convert_worker(year, selected_paths))
+                self._aep_convert_worker(
+                    year, selected_paths, allow_unsafe=allow_unsafe))
 
-    def _aep_convert_worker(self, year, paths=None):
+    def _aep_convert_worker(self, year, paths=None, allow_unsafe=False):
         """Run the relabel off-thread; all widget touches via after(0, ...)."""
         import traceback
 
@@ -1293,7 +1330,8 @@ class UiSplitsMixin:
             outcomes = []
             for index, src in enumerate(paths):
                 try:
-                    result = aep_convert.convert(src, year)
+                    result = aep_convert.convert(
+                        src, year, allow_unsafe=allow_unsafe)
                 except aep_convert.AepError as exc:
                     outcomes.append({
                         "src": src, "error": str(exc), "detail": None})
@@ -1316,7 +1354,8 @@ class UiSplitsMixin:
             return
         src = paths[0] if paths else self.aep_src_path
         try:
-            result = aep_convert.convert(src, year)
+            result = aep_convert.convert(
+                src, year, allow_unsafe=allow_unsafe)
         except aep_convert.AepError as exc:
             message = str(exc)
             self.after(0, lambda e=message: self._aep_convert_failed(e))
@@ -1341,10 +1380,10 @@ class UiSplitsMixin:
             self.aep_clear_files_btn.configure(
                 state="normal" if self._aep_selected_paths() else "disabled")
             self.aep_convert_btn.configure(text=self._aep_convert_button_text())
-            self._set_aep_convert_available(True)
             self.aep_progress.set(1.0)
         except Exception:
             pass
+        self._refresh_aep_dest_label()
         import aep_convert  # local module
         try:
             back = aep_convert.describe_version(
@@ -1354,10 +1393,18 @@ class UiSplitsMixin:
         self.show_toast("Saved %s (%s)."
                         % (os.path.basename(result["out_path"]), back),
                         "success")
-        self._show_success_dialog(
-            "Conversion Complete",
-            "Your file now opens in AE %d.\nSaved as:\n%s"
-            % (result["year"], result["out_path"]))
+        if result.get("best_effort"):
+            self._show_warning_dialog(
+                "Best-effort Conversion Complete",
+                "A version-stamped copy was saved for AE %d. It may not open "
+                "or may lose newer project data. Your original is unchanged."
+                "\n\nSaved as:\n%s"
+                % (result["year"], result["out_path"]))
+        else:
+            self._show_success_dialog(
+                "Conversion Complete",
+                "Your file now opens in AE %d.\nSaved as:\n%s"
+                % (result["year"], result["out_path"]))
 
     def _aep_convert_button_text(self):
         return "Convert Files" if len(self._aep_selected_paths()) > 1 \
@@ -1368,16 +1415,25 @@ class UiSplitsMixin:
         self.aep_busy = False
         successes = [item for item in outcomes if "result" in item]
         failures = [item for item in outcomes if "error" in item]
+        best_effort = [
+            item for item in successes
+            if item["result"].get("best_effort")]
         summary = (
             f"Converted {len(successes)} of {len(outcomes)} files to AE {year}; "
             f"{len(failures)} failed."
         )
+        if best_effort:
+            summary += (
+                f" {len(best_effort)} used best-effort version stamping and "
+                "may not open in the target version.")
         details = []
         for item in outcomes:
             source = item["src"]
             if "result" in item:
                 details.append(
-                    f"{source}: saved as {item['result']['out_path']}")
+                    f"{source}: saved as {item['result']['out_path']}"
+                    + (" (best-effort; may not open)"
+                       if item["result"].get("best_effort") else ""))
             else:
                 details.append(f"{source}: {item['error']}")
                 if item.get("detail"):
@@ -1387,9 +1443,9 @@ class UiSplitsMixin:
         self.aep_clear_files_btn.configure(
             state="normal" if self._aep_selected_paths() else "disabled")
         self.aep_convert_btn.configure(text=self._aep_convert_button_text())
-        self._set_aep_convert_available(True)
         self.aep_progress.set(1.0)
-        if failures:
+        self._refresh_aep_dest_label()
+        if failures or best_effort:
             self._show_warning_dialog(
                 "Batch Conversion Finished", summary,
                 detail="\n\n".join(details))
@@ -1406,8 +1462,8 @@ class UiSplitsMixin:
             self.aep_clear_files_btn.configure(
                 state="normal" if self._aep_selected_paths() else "disabled")
             self.aep_convert_btn.configure(text=self._aep_convert_button_text())
-            self._set_aep_convert_available(True)
             self.aep_progress.set(0.0)
         except Exception:
             pass
+        self._refresh_aep_dest_label()
         self._show_error_dialog("Conversion Failed", message, detail=detail)

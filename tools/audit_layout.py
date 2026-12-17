@@ -114,7 +114,7 @@ def audit_page(app, name, root):
                     "overflow: %s %r at (%d,%d %dx%d) outside parent "
                     "(%d,%d %dx%d)"
                     % (kind, text_of(w)[:30], wx - pwx, wy - pwy, ww, wh,
-                       pww, pwh))
+                       0, 0, pww, pwh))
 
         # 2. Tiny or huge type.
         try:

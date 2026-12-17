@@ -10,10 +10,6 @@ from typing import Any, Optional
 
 import customtkinter as ctk
 from ui_theme import UITheme, STATUS_ROLE, status_color, _on_color
-try:
-    from ui_components import EmptyState
-except Exception:  # pragma: no cover
-    EmptyState = None
 import downloader
 
 

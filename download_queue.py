@@ -355,7 +355,6 @@ class DownloadQueue:
                 return False
             item = self._items[index]
             if item.status == "active":
-                import downloader
                 downloader.request_cancel_download()
                 # The worker marks it skipped/cancelled when the abort lands,
                 # so nothing is written here that it would immediately undo.
@@ -429,7 +428,6 @@ class DownloadQueue:
 
     def cancel(self):
         self._cancel_requested = True
-        import downloader
         downloader.request_cancel_download()
         with self._lock:
             for it in self._items:
@@ -443,12 +441,13 @@ class DownloadQueue:
 
     def stop(self):
         self._cancel_requested = True
-        import downloader
         downloader.request_cancel_download()
 
     def _already_downloaded(self, item):
         history = self._load_history()
-        for entry in history:
+        for entry in history if isinstance(history, list) else []:
+            if not isinstance(entry, dict):
+                continue
             if entry.get("url") == item.url and entry.get("status") == "done" and entry.get("is_video", False) == item.is_video:
                 fp = entry.get("filepath", "")
                 if not fp:
@@ -482,12 +481,13 @@ class DownloadQueue:
         except Exception as e:
             logger.warning("Queue persist failed (%s): %s", QUEUE_FILE, e)
 
-    def _save_history(self):
+    def _save_history(self, items=None):
         with _STORE_LOCK:
             try:
                 history = _read_json_file(HISTORY_FILE)
                 written = []
-                for item in self._items:
+                items_to_save = self._items if items is None else items
+                for item in items_to_save:
                     if item.status in ("done", "failed"):
                         entry = item.to_dict()
                         # Replace any older record for the same URL so file paths /
@@ -499,6 +499,8 @@ class DownloadQueue:
                         else:
                             history.insert(0, entry)
                         written.append(entry)
+                if items is not None and not written:
+                    return
                 _write_json_file(HISTORY_FILE, history[:self._max_history])
                 for entry in written:
                     _notify_history_sink(entry)
@@ -586,6 +588,7 @@ class DownloadQueue:
                 logger.warning("Clear history failed (%s): %s", HISTORY_FILE, e)
 
     def _process_queue(self):
+        completed_items = []
         for idx, item in enumerate(self._items):
             if self._cancel_requested:
                 if item.status == "pending": item.status = "skipped"
@@ -604,10 +607,6 @@ class DownloadQueue:
                 self._active_index = idx
             self._notify(item)
 
-            before = self._snapshot(self._save_folder_fn())
-            import downloader
-            downloader.begin_download_session()
-
             def _on_progress(pct):
                 if self._on_progress:
                     try:
@@ -623,47 +622,41 @@ class DownloadQueue:
                         pass
 
             try:
-                if item.is_video:
-                    self._video_fn(item.url, _status_cb, lambda f: None, lambda e: None, progress_callback=_on_progress)
-                else:
-                    self._download_fn(item.url, _status_cb, lambda f: None, lambda e: None, progress_callback=_on_progress)
-
+                downloader.begin_download_session()
+                if self._cancel_requested:
+                    raise downloader.DownloadCancelled()
                 folder = self._save_folder_fn()
-                after = self._snapshot(folder)
-                new_files = after - before
-                # Strip the "Mark of the Web" so Windows Defender doesn't
-                # quarantine the file as a suspicious internet download.
-                for name in new_files:
-                    downloader._strip_zone_identifier(os.path.join(folder, name))
-
-                # Pick the media file THIS download produced. The previous code
-                # used sorted(new_files)[0], which is alphabetical: a thumbnail
-                # (track.webp) or a .info.json sidecar sorted ahead of
-                # track.mp3, so item.filepath pointed at an image and no ID3
-                # tags were ever written to the audio.
+                before = self._snapshot(folder)
+                failures = []
+                download = self._video_fn if item.is_video else self._download_fn
+                download(item.url, _status_cb, lambda f: None, failures.append, progress_callback=_on_progress)
+                if downloader.is_download_cancel_requested():
+                    raise downloader.DownloadCancelled()
+                if failures:
+                    raise RuntimeError(failures[-1] or "Download failed")
+                # Compare against the same folder we captured before download,
+                # even if the user changes the destination during the transfer.
                 produced = downloader.pick_produced_media_file(folder, before)
-                if produced:
-                    item.filepath = produced
-                    if not item.is_video:
-                        # Write ID3 tags so Windows file details show
-                        # artist/title for queued downloads too. Previously only
-                        # the direct (non-queue) download path tagged anything.
-                        meta = downloader.get_last_dl_metadata() or {}
-                        if meta and str(produced).lower().endswith(('.mp3', '.flac')):
-                            try:
-                                downloader.write_id3_tags(
-                                    produced,
-                                    artist=meta.get("artist", ""),
-                                    title=meta.get("title", ""),
-                                    album=meta.get("album", ""),
-                                    genre=meta.get("genre", ""),
-                                    year=meta.get("year", ""),
-                                    artwork_path=meta.get("artwork_path", ""),
-                                )
-                            except Exception as tag_err:
-                                logger.debug("Queue ID3 tagging failed for %s: %s", produced, tag_err)
-                        if meta.get("title"):
-                            item.title = meta["title"]
+                if not produced or not os.path.getsize(produced):
+                    raise RuntimeError("No media file was produced")
+                item.filepath = produced
+                if not item.is_video:
+                    meta = downloader.get_last_dl_metadata() or {}
+                    if meta and str(produced).lower().endswith(('.mp3', '.flac')):
+                        try:
+                            downloader.write_id3_tags(
+                                produced,
+                                artist=meta.get("artist", ""),
+                                title=meta.get("title", ""),
+                                album=meta.get("album", ""),
+                                genre=meta.get("genre", ""),
+                                year=meta.get("year", ""),
+                                artwork_path=meta.get("artwork_path", ""),
+                            )
+                        except Exception as tag_err:
+                            logger.debug("Queue ID3 tagging failed for %s: %s", produced, tag_err)
+                    if meta.get("title"):
+                        item.title = meta["title"]
                 item.status = "done"
                 item.completed_at = time.time()
             except Exception as e:
@@ -677,10 +670,12 @@ class DownloadQueue:
             with self._lock:
                 self._active_index = -1
             self._notify(item)
-            self._save_history()
+            if item.status in ("done", "failed"):
+                completed_items.append(item)
+            self._save_history((item,))
 
         self._running = False
-        self._save_history()
+        self._save_history(tuple(completed_items))
         if self._on_queue_done:
             self._on_queue_done()
 

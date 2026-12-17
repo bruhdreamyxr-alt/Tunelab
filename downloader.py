@@ -191,12 +191,9 @@ def begin_download_session() -> None:
     # search result's artist/title/artwork and tag the new file wrongly.
     _last_dl_metadata.clear()
 
-import io
 import tempfile
 import glob
-import html
 import json
-import urllib.parse
 import subprocess
 import importlib
 
@@ -707,15 +704,6 @@ def _normalize_spotify_url(raw_input: str) -> str:
     # Normalize embed URLs (/embed/track/...) to their canonical page.
     raw = re.sub(r'https?://(?:www\.)?(?:open\.)?spotify\.com/embed/', 'https://open.spotify.com/', raw, flags=re.IGNORECASE)
     return raw
-
-
-def _spotify_entity(raw_input: str) -> Optional[str]:
-    """Return which Spotify entity a link points to (track/album/playlist/artist)."""
-    u = (raw_input or '').lower()
-    for kind in ('track', 'album', 'playlist', 'artist', 'episode', 'show'):
-        if re.search(r'/(?:embed/)?' + kind + r'[/?]', u):
-            return kind
-    return None
 
 
 def _spotify_embed_metadata(raw_input: str):
@@ -1488,20 +1476,6 @@ def _strip_zone_identifier(filepath: str) -> None:
             os.remove(ads_path)
     except Exception:
         pass  # Non-fatal: if we can't strip it, the file still works
-
-
-def _strip_zone_identifiers_from_folder(folder: str) -> None:
-    """Strip the Mark of the Web from every media file in *folder*."""
-    if not folder or not os.path.isdir(folder):
-        return
-    media_exts = ('.mp3', '.mp4', '.m4a', '.flac', '.wav', '.opus', '.ogg',
-                  '.aac', '.webm', '.mkv', '.jpg', '.jpeg', '.png', '.webp')
-    try:
-        for p in Path(folder).iterdir():
-            if p.is_file() and p.suffix.lower() in media_exts:
-                _strip_zone_identifier(str(p))
-    except Exception:
-        pass
 
 
 def _find_latest_mp3(download_folder: str, before_files: Optional[set] = None) -> Optional[str]:
@@ -2437,10 +2411,6 @@ def process_studio_dsp(input_path, speed_factor, reverb_wet):
 
     processed_data = board(audio_data, sr)
     return processed_data, new_sample_rate
-
-
-def _get_ffmpeg_bin():
-    return find_helper("ffmpeg", include_path=True)
 
 
 def media_output_template(download_folder, url: str) -> str:

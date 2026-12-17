@@ -32,7 +32,7 @@ _FFPLAY_DATAS = _bundle_if_exists('ffplay.exe')
 _PROBE = os.environ.get('TUNELAB_FROZEN_PROBE')
 
 a = Analysis(
-    [_PROBE] if _PROBE else ['ui.py'],
+    [_PROBE] if _PROBE else ['main.py'],
     pathex=[],
     binaries=[],
     datas=[
@@ -44,6 +44,8 @@ a = Analysis(
         # frozen build (sys._MEIPASS). The .exe gets its icon from icon= below.
         ('assets/tune_lab.png', '.'),
         ('assets/tune_lab.ico', '.'),
+        ('assets/chevron.svg', 'assets'),
+        ('assets/up.svg', 'assets'),
     ] + _ARIA2_DATAS + _FFPLAY_DATAS,
     hiddenimports=[
         # The theme/icon primitives and the queue list widget were split out of

@@ -51,14 +51,16 @@ class UpdateCenterWiringTests(unittest.TestCase):
     def test_the_rail_and_shortcuts_reach_the_page(self):
         src = _source()
         self.assertIn("'updates': ('update', 'Updates'),", src)
-        self.assertIn('"updates": "8"', src)
+        self.assertIn('"updates": "6"', src)
         self.assertIn(
             '("PREFERENCES", ("settings", "performance", "updates"))', src)
-        # The Ctrl+N loop must list it, or the hint lies.
+        # Queue and History are removed from the navigation; shortcuts stay
+        # contiguous across the remaining destinations.
         self.assertIn(
-            '("downloader", "queue", "history", "studio", "aep", "settings",',
+            '("updates", 6),',
             src)
-        self.assertIn('"performance", "updates"),', src)
+        self.assertIn('_SB_GROUPS = (("LIBRARY", ("downloader",)),', src)
+        self.assertNotIn("'history': ('history', 'History')", src)
 
     def test_the_page_carries_its_own_drawn_mark(self):
         # The section's logo is geometry, not a font glyph: the rail row and

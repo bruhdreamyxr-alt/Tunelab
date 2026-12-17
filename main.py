@@ -1,9 +1,6 @@
 """Startup for the app: logging, single-instance check, then the window.
 
-`python main.py` and `python ui.py` both work. ui.py keeps its own __main__ as a
-one-line call into here, because UniversalAudioStudio.spec points PyInstaller at
-ui.py - changing the spec's entry script would change what the frozen build
-bundles, and that cannot be re-verified without the full Windows toolchain.
+`python main.py` and `python ui.py` both work. Use --classic for the Tk UI.
 Everything that decides *how the app starts* lives in this file, so it is the
 one place to look for it.
 """
@@ -102,6 +99,10 @@ def _focus_running_instance() -> bool:
 def run(main_window_factory: Optional[Callable[[], Any]] = None) -> None:
     """Start the app, avoiding UI initialization for an existing instance."""
     if _focus_running_instance():
+        return
+    if main_window_factory is None and "--classic" not in sys.argv:
+        from v3_app import run as run_desktop
+        run_desktop()
         return
     if main_window_factory is None:
         # Bound via assignment (not `import ... as main_window_factory`) so

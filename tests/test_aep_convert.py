@@ -31,6 +31,32 @@ class _FakeApp:
             f.write(b"fake-aep")
 
 
+class _GuardedFakeHead:
+    def __init__(self, version):
+        self.version = version
+        self.synced = False
+
+    def sync_file_format_version(self):
+        self.synced = True
+
+
+class _GuardedFakeApp(_FakeApp):
+    def __init__(self, version="26.0x67"):
+        self._version = version
+        self._head = _GuardedFakeHead(version)
+        self.project = self
+
+    @property
+    def version(self):
+        return self._version
+
+    @version.setter
+    def version(self, value):
+        if value.startswith(("17.", "18.", "22.")):
+            raise ValueError("incompatible layer layout")
+        self._version = value
+
+
 def _install_fake_py_aep(version="26.0x67"):
     fake = types.ModuleType("py_aep")
     setattr(fake, "parse",
@@ -99,9 +125,11 @@ class TargetVersionsTests(unittest.TestCase):
         self.assertTrue(aep_convert.describe_version("99.0x99"))
 
     def test_target_compatibility_matches_project_layout_guards(self):
-        self.assertIn(
-            "matte layer id",
-            aep_convert.target_compatibility_issue("26.3x87", 2021))
+        issue = aep_convert.target_compatibility_issue("26.3x87", 2021)
+        self.assertIn("matte layer id", issue)
+        self.assertIn("AE 2023", issue)
+        self.assertIn("AE 2026 to AE 2021", issue)
+        self.assertIn("cannot migrate that project structure", issue)
         self.assertIsNone(
             aep_convert.target_compatibility_issue("26.3x87", 2023))
         self.assertIsNone(
@@ -165,6 +193,27 @@ class ConvertTests(_FakePyAepMixin, unittest.TestCase):
             self.assertEqual(res["year"], 2024)
             self.assertEqual(res["target"], aep_convert.TARGET_VERSIONS[2024])
             self.assertTrue(os.path.isfile(res["out_path"]))
+            self.assertFalse(res["best_effort"])
+
+    def test_best_effort_bypasses_layout_guard_and_syncs_stamps(self):
+        app = _GuardedFakeApp()
+        setattr(sys.modules["py_aep"], "parse", lambda _path: app)
+        with tempfile.TemporaryDirectory() as d:
+            src = self._src(d)
+            result = aep_convert.convert(src, 2021, allow_unsafe=True)
+
+        self.assertEqual(app._head.version, "18.0x0")
+        self.assertTrue(app._head.synced)
+        self.assertTrue(result["best_effort"])
+
+    def test_unsafe_layout_conversion_still_refused_without_opt_in(self):
+        app = _GuardedFakeApp()
+        setattr(sys.modules["py_aep"], "parse", lambda _path: app)
+        with tempfile.TemporaryDirectory() as d:
+            src = self._src(d)
+            with self.assertRaisesRegex(aep_convert.AepError,
+                                        "incompatible layer layout"):
+                aep_convert.convert(src, 2021)
 
     def test_unknown_year_refused(self):
         with tempfile.TemporaryDirectory() as d:

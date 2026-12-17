@@ -10,6 +10,8 @@ The lifecycle tests cover exactly what ui.py depends on: is_running is
 False before start(), True while the worker is busy, and False again once
 the queue drains.
 """
+import json
+import os
 import pathlib
 import queue as stdlib_queue  # its members (Queue, Empty) are not queue-manager API
 import re
@@ -18,8 +20,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
-from download_queue import DownloadQueue
+import download_queue
+from download_queue import DownloadQueue, QueueItem
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 
@@ -56,7 +60,7 @@ def _make_queue(save_folder, download_fn=None) -> DownloadQueue:
     )
     # Keep the suite out of %APPDATA%: plain instance attributes shadow the
     # history/persist methods, so no JSON is ever read or written.
-    q._save_history = lambda: None
+    q._save_history = lambda *args, **kwargs: None
     q._persist = lambda: None
     return q
 
@@ -170,6 +174,46 @@ class IsRunningLifecycleTests(unittest.TestCase):
             release.set()
         self._wait_idle(q)
         self.assertFalse(q.is_running)
+
+    def test_each_completion_persists_only_its_history_entry(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        q = _make_queue(tmp)
+        q.add(["https://example.invalid/a", "https://example.invalid/b"],
+              skip_existing=False)
+        items = q.items
+        history_saves = []
+        q._save_history = lambda entries=None: history_saves.append(entries)
+
+        q._process_queue()
+
+        self.assertEqual(history_saves[:2], [(items[0],), (items[1],)])
+        self.assertEqual(history_saves[-1], (items[0], items[1]))
+
+    def test_incremental_history_save_notifies_sink_only_for_selected_item(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        history_path = os.path.join(tmp, "history.json")
+        previous = QueueItem("https://example.invalid/previous")
+        previous.status = "done"
+        selected = QueueItem("https://example.invalid/selected")
+        selected.status = "done"
+        q = DownloadQueue(lambda *a, **k: None, lambda *a, **k: None,
+                          lambda *a, **k: None, lambda: tmp)
+        q._items = [previous, selected]
+        with open(history_path, "w", encoding="utf-8") as history_file:
+            json.dump([previous.to_dict()], history_file)
+        sink = mock.Mock()
+
+        with mock.patch.object(download_queue, "HISTORY_FILE", history_path), \
+                mock.patch.object(download_queue, "_HISTORY_SINK", sink):
+            DownloadQueue._save_history(q, (selected,))
+
+        sink.assert_called_once_with(selected.to_dict())
+        with open(history_path, "r", encoding="utf-8") as history_file:
+            saved = json.load(history_file)
+        self.assertEqual({entry["url"] for entry in saved},
+                         {previous.url, selected.url})
 
     @staticmethod
     def _wait_idle(q, timeout=5.0):

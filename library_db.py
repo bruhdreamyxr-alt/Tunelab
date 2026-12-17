@@ -51,12 +51,16 @@ def db_path() -> str:
     return os.path.join(APP_DATA_DIR, "library.sqlite3")
 
 
-def _connect():
-    conn = sqlite3.connect(db_path(), timeout=10)
-    # WAL so a worker-thread write never blocks a UI-thread read.
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute(_SCHEMA)
-    return conn
+def _connect(timeout=10):
+    conn = sqlite3.connect(db_path(), timeout=timeout)
+    try:
+        # WAL so a worker-thread write never blocks a UI-thread read.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(_SCHEMA)
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _close(conn):
@@ -71,7 +75,7 @@ def _row_to_entry(row) -> dict:
     payload, url, title, filepath, status, is_video, completed_at = row
     try:
         entry = json.loads(payload)
-        if isinstance(entry, dict):
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"].strip():
             return entry
     except Exception:
         pass
@@ -81,39 +85,50 @@ def _row_to_entry(row) -> dict:
             "completed_at": completed_at}
 
 
-def record(entry) -> None:
-    """Insert or replace one history entry (upsert by URL). Never raises."""
-    if not isinstance(entry, dict):
-        return
-    url = str(entry.get("url", "")).strip()
+def write_entry(conn, entry):
+    """Write into the caller's transaction. Propagate failures to the caller."""
+    url = str(entry.get("url") or "").strip()
     if not url:
-        return
+        raise ValueError("A download needs a source URL")
+    conn.execute(
+        "INSERT INTO downloads (url, title, filepath, status, is_video,"
+        " completed_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(url) DO UPDATE SET title=excluded.title,"
+        " filepath=excluded.filepath, status=excluded.status,"
+        " is_video=excluded.is_video,"
+        " completed_at=excluded.completed_at, payload=excluded.payload",
+        (entry.get("media_key") or url, str(entry.get("title") or ""),
+         str(entry.get("filepath") or ""),
+         str(entry.get("status") or ""),
+         1 if entry.get("is_video") else 0,
+         float(entry.get("completed_at") or 0),
+         json.dumps(entry)))
+    conn.execute(
+        "DELETE FROM downloads WHERE url IN (SELECT url FROM downloads"
+        " ORDER BY completed_at DESC, url LIMIT -1 OFFSET ?)",
+        (MAX_ENTRIES,))
+
+
+def record(entry) -> bool:
+    """Upsert by media identity for desktop files, by URL for legacy records.
+
+    The existing primary key remains searchable by URL. The payload retains
+    the unmodified source link for playback and reuse.
+    """
+    if not isinstance(entry, dict):
+        return False
     conn = None
     try:
         conn = _connect()
-        conn.execute(
-            "INSERT INTO downloads (url, title, filepath, status, is_video,"
-            " completed_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(url) DO UPDATE SET title=excluded.title,"
-            " filepath=excluded.filepath, status=excluded.status,"
-            " is_video=excluded.is_video,"
-            " completed_at=excluded.completed_at, payload=excluded.payload",
-            (url, str(entry.get("title") or ""),
-             str(entry.get("filepath") or ""),
-             str(entry.get("status") or ""),
-             1 if entry.get("is_video") else 0,
-             float(entry.get("completed_at") or 0),
-             json.dumps(entry)))
-        # Trim to the cap: drop the oldest past MAX_ENTRIES.
-        conn.execute(
-            "DELETE FROM downloads WHERE url IN (SELECT url FROM downloads"
-            " ORDER BY completed_at DESC, url LIMIT -1 OFFSET ?)",
-            (MAX_ENTRIES,))
+        write_entry(conn, entry)
         conn.commit()
+        return True
     except Exception as e:
         logger.debug("Library record failed: %s", e)
+        return False
     finally:
         _close(conn)
+
 
 def entries(search="", limit=MAX_ENTRIES):
     """All entries as the same dicts the JSON file served, newest first.
@@ -155,6 +170,52 @@ def count() -> int:
         return 0
     finally:
         _close(conn)
+
+
+def remove_entries(sources):
+    """Forget selected library records, keeping media and queued jobs intact.
+
+    Match the original path and timestamp as well as the media key so that
+    a download completed while the confirmation was open survives.
+    """
+    import download_queue as store
+
+    removed = set()
+    if not sources:
+        return removed
+    with store._STORE_LOCK:
+        conn = _connect()
+        try:
+            with conn:
+                for key, (path, completed) in sources.items():
+                    cursor = conn.execute(
+                        "DELETE FROM downloads WHERE url=? AND filepath=? AND completed_at=?",
+                        (key, path, float(completed or 0)))
+                    if cursor.rowcount:
+                        removed.add(key)
+                # Keep the legacy fallback from re-importing removed records
+                # when the last entry is cleared. Fail closed on corrupt JSON.
+                if removed and os.path.isfile(store.HISTORY_FILE):
+                    with open(store.HISTORY_FILE, encoding="utf-8") as stream:
+                        history = json.load(stream)
+                    if not isinstance(history, list):
+                        raise ValueError("Invalid download history")
+                    def matches(entry):
+                        if not isinstance(entry, dict):
+                            return False
+                        key = entry.get("media_key") or entry.get("url")
+                        if not isinstance(key, str) or key not in removed:
+                            return False
+                        path, completed = sources[key]
+                        return (str(entry.get("filepath") or "") == path
+                                and entry.get("completed_at") == completed)
+
+                    kept = [e for e in history if not matches(e)]
+                    if len(kept) != len(history):
+                        store._write_json_file(store.HISTORY_FILE, kept)
+        finally:
+            _close(conn)
+    return removed
 
 
 def prune_missing() -> int:
@@ -209,8 +270,8 @@ def ensure_migrated(records) -> int:
                 for entry in records or []:
                     if (isinstance(entry, dict)
                             and str(entry.get("url", "")).strip()):
-                        record(entry)
-                        imported += 1
+                        if record(entry):
+                            imported += 1
             _migration_checked = True
             if imported:
                 logger.debug("Imported %d history entries into the library",

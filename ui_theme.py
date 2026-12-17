@@ -541,6 +541,8 @@ class UITheme:
     H_CTRL = 30       # toolbars: the queue's start/remove/retry, clear, ...
     H_FIELD = 32      # a text field standing on its own (history search)
     H_LG = 36         # primary actions, the URL field, dialog buttons
+    H_SOURCE = 28     # compact multiline source field on the MediaDrop home
+    H_PROGRESS = 7    # slim progress indicator, measured in rendered pixels
 
     # Radius tokens: structural surfaces (content frame, cards) share the
     # card radius; transient chrome (toasts, status pills) the medium one;
@@ -607,6 +609,17 @@ class UITheme:
 # 'mode' hints Light/Dark so form controls match the palette.
 # ==========================================================
 COLOR_THEMES = {
+    'MediaDrop Dark': {
+        'bg': '#101216', 'surface': '#191c22', 'sidebar': '#13161b',
+        'sidebar_active': '#222920', 'hover': '#2b3038',
+        'accent': '#b9f45e', 'accent_hover': '#a5df4c',
+        'text': '#edf0f5', 'sub': '#8792a6',
+        'success': '#b9f45e', 'success_hover': '#a5df4c',
+        'warning': '#f0b57f', 'warning_hover': '#d99b62',
+        'danger': '#fa7185', 'danger_hover': '#db5d70',
+        'purple': '#ad8ae8', 'purple_hover': '#9573cf',
+        'mode': 'dark',
+    },
     'TuneLab Dark': {
         'bg': '#1e1e24', 'surface': '#2b2b2b', 'sidebar': '#1b2532',
         'sidebar_active': '#2c3e50', 'hover': '#34495e',

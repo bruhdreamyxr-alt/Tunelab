@@ -186,8 +186,10 @@ from pages.history import HistoryPageMixin  # noqa: E402
 from pages.queue import QueuePageMixin  # noqa: E402
 from pages.updates import UpdatesPageMixin  # noqa: E402
 from pages.downloader import DownloaderPageMixin  # noqa: E402
+from pages.mediadrop import MediaDropHomePageMixin  # noqa: E402
 
-class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
+class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, MediaDropHomePageMixin,
+                          QueuePageMixin,
                           HistoryPageMixin, UpdatesPageMixin,
                           DownloaderPageMixin):
     # -----------------
@@ -228,7 +230,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             # Off by default: a rail that throws itself open every time the
             # pointer crosses it steals attention from whatever you are doing.
             "sidebar_peek_on_hover": False,
-            "color_theme": "TuneLab Dark",
+            "color_theme": "MediaDrop Dark",
             # User-built palette. Roles only: the hovers are derived from them
             # (see custom_palette), so saving them here would just be a second
             # source of truth to fall out of step.
@@ -283,6 +285,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                     data = json.load(f)
                 if isinstance(data, dict):
                     defaults.update({k: v for k, v in data.items() if k in defaults})
+                    # TuneLab Dark was the previous bundled default. Carry
+                    # that default selection into the new visual system while
+                    # leaving every other user-picked palette untouched.
+                    if data.get("color_theme") == "TuneLab Dark":
+                        defaults["color_theme"] = "MediaDrop Dark"
         except Exception:
             return defaults
         return defaults
@@ -334,17 +341,15 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         Also re-maximizes the window when it was closed that way: the state()
         read happens while the window is still withdrawn (before deiconify),
         and Tk applies the zoomed state when the window maps.
-        # Fixed-size window: ignore saved geometry.
-        return
+        Saved dimensions are clamped to the current responsive minimum.
 
         """
         geo = str(self._prefs.get("window_geometry", "") or "").strip()
         m = re.match(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$", geo)
         if m:
-            # Clamp to the window's own minimum so a stale tiny geometry can't
-            # make the app unusable (minsize(800, 680) in __init__).
-            w = max(int(m.group(1)), 800)
-            h = max(int(m.group(2)), 680)
+            # Clamp a saved frame to the current layout's minimum dimensions.
+            w = min(max(int(m.group(1)), 960), 1360)
+            h = min(max(int(m.group(2)), 640), 660)
             x = int(m.group(3))
             y = int(m.group(4))
             try:
@@ -503,6 +508,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._ui_closed = False
         self._ui_queue = queue.Queue()
         self._tk_main_thread = threading.current_thread()
+        self._download_ui_update_lock = threading.Lock()
+        self._download_ui_pending = {}
+        self._download_ui_flush_scheduled = False
         self._worker_futures = {}
         self._worker_lock = threading.Lock()
 
@@ -538,7 +546,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._padding_scale = float(self._prefs.get("padding_scale", 1.0) or 1.0)
 
         # Active color palette (Monkeytype-style theme engine)
-        self._color_theme_name = self._prefs.get("color_theme", "TuneLab Dark")
+        self._color_theme_name = self._prefs.get("color_theme", "MediaDrop Dark")
         # The custom palette lives in COLOR_THEMES like any other so that every
         # lookup site (apply_color_theme, the role walk, the probes, the audit)
         # resolves it without a special case. It is rebuilt from the saved roles
@@ -560,7 +568,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         COLOR_THEMES[CUSTOM_THEME_NAME] = custom_palette(
             self._custom_roles, self._custom_mode)
         if self._color_theme_name not in COLOR_THEMES:
-            self._color_theme_name = "TuneLab Dark"
+            self._color_theme_name = "MediaDrop Dark"
         self._palette = dict(COLOR_THEMES[self._color_theme_name])
 
 
@@ -604,17 +612,17 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
         self.title("TuneLab")
         self._apply_app_icon()
-        # Fixed-size window: no resizing, no maximize.
-        self.minsize(800, 680)
-        self.maxsize(800, 680)
-        self.resizable(False, False)
-        # Center on screen.
+        # Keep the home compact; its panels use local scroll areas when needed.
         self.update_idletasks()
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
-        x = (sw - 800) // 2
-        y = (sh - 680) // 2
-        self.geometry(f"800x680+{x}+{y}")
+        default_w = 960
+        default_h = 640
+        self.minsize(960, 640)
+        self.resizable(True, True)
+        x = max(0, (sw - default_w) // 2)
+        y = max(0, (sh - default_h) // 2)
+        self.geometry(f"{default_w}x{default_h}+{x}+{y}")
 
         # Set window background to match theme (prevents white border)
         bg_color = self._palette.get('bg', '#2b2b2b')
@@ -675,16 +683,14 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.main_container = ctk.CTkFrame(self, fg_color=self._palette.get('bg', UITheme.SURFACE_BG))
         self.main_container.pack(side="left", fill="both", expand=True)
 
-        self._header_frame = ctk.CTkFrame(self.main_container, fg_color="transparent", height=42)
-        # Lines the title up with the left edge of the content card below it.
-        self._header_frame.pack(fill="x", padx=12, pady=(14, 0))
+        # Keep the title value available to page wiring, but leave the old
+        # breadcrumb/header strip out of the layout to give the page room.
         self.title_lbl = ctk.CTkLabel(
-            self._header_frame,
+            self.main_container,
             text="",
-            font=UITheme.SECTION_FONT,
+            font=UITheme.F(10, "bold"),
             anchor="w",
         )
-        self.title_lbl.pack(side="left")
 
         # Update banner. Created here, before the content area is packed, so it
         # sits between the header and the pages rather than being appended
@@ -845,10 +851,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.bind('<Control-V>', self._paste_url_anywhere)
 
         # Quick nav keeps every primary page directly reachable.
-        for _n, _page in enumerate(
-            ("downloader", "queue", "history", "studio", "aep", "settings",
-             "performance", "updates"),
-            start=1,
+        for _page, _n in (
+            ("downloader", 1), ("studio", 2), ("aep", 3),
+            ("settings", 4), ("performance", 5), ("updates", 6),
         ):
             self.bind(f'<Control-{_n}>', lambda e, p=_page: self.show_frame(p))
 
@@ -863,6 +868,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # finished window, instead of letting Tk reveal it widget by widget.
         self._restore_window_geometry()
         self.update_idletasks()
+        try:
+            self._layout_home_columns()
+            self.update_idletasks()
+        except Exception:
+            logger.debug("Initial download layout sizing failed", exc_info=True)
         self.deiconify()
         # customtkinter 6.0 withdraws the window inside its own __init__
         # (titlebar repaint) and again on the first mainloop(), while its
@@ -985,417 +995,34 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             except Exception:
                 pass
 
+    def _queue_download_ui_update(self, key, callback, *args):
+        """Coalesce worker-thread download updates by UI field."""
+        if threading.current_thread() is self._tk_main_thread:
+            with self._download_ui_update_lock:
+                self._download_ui_pending.pop(key, None)
+            callback(*args)
+            return
+
+        with self._download_ui_update_lock:
+            self._download_ui_pending[key] = (callback, args)
+            if self._download_ui_flush_scheduled:
+                return
+            self._download_ui_flush_scheduled = True
+        self.after(50, self._flush_download_ui_updates)
+
+    def _flush_download_ui_updates(self):
+        with self._download_ui_update_lock:
+            pending = tuple(self._download_ui_pending.values())
+            self._download_ui_pending.clear()
+            self._download_ui_flush_scheduled = False
+        for callback, args in pending:
+            try:
+                callback(*args)
+            except Exception:
+                logger.debug("Coalesced download UI update failed",
+                             exc_info=True)
+
     # --- TAB 1 DESIGN ---
-    def build_downloader_view(self):
-        # The shell title is shared by all three Downloads views; this
-        # contextual heading tells the user what to do in the New view.
-
-        pal = getattr(self, "_palette", {}) or {}
-        intro = ctk.CTkFrame(self.tab_downloader, fg_color="transparent")
-        intro.pack(fill="x", padx=UITheme.PAD_X, pady=(10, 4))
-        ctk.CTkLabel(
-            intro, text="Download music or video",
-            font=UITheme.F(18, "bold"), anchor="w",
-        ).pack(fill="x")
-        ctk.CTkLabel(
-            intro, text="Paste a link to download, or search by song, artist, or mood.",
-            font=UITheme.F(11), anchor="w",
-            text_color=pal.get("sub", "#95a5a6"),
-        ).pack(fill="x", pady=(2, 0))
-        self.url_entry = ctk.CTkEntry(
-            self.tab_downloader,
-            width=300,
-            height=48,
-            corner_radius=UITheme.RADIUS_FIELD,
-            border_width=2,
-            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-            placeholder_text="Paste a URL or search song, artist, or mood..."
-        )
-        setattr(self.url_entry, "_theme_roles", {"border_color": "hover"})
-        self.url_entry.pack(pady=(14, 8),
-                            padx=UITheme.PAD_X, fill="x")
-        self.url_entry.bind("<FocusIn>",
-                            lambda _event: self._on_url_entry_focus(True))
-        self.url_entry.bind("<FocusOut>",
-                            lambda _event: self._on_url_entry_focus(False))
-
-        # Inline clear button: overlays the field's right edge and only shows
-        # while there is text to clear (Escape does the same from the keyboard).
-        self.btn_clear_url = ctk.CTkButton(
-            self.url_entry, text="", width=24, height=UITheme.H_XS,
-            fg_color="transparent", corner_radius=12, cursor="hand2",
-            command=self._on_clear_url_clicked,
-        )
-        self._style_button(self.btn_clear_url, "ghost", bordered=False,
-                           icon="close")
-        try:
-            # The X should read as muted (sub), not full-strength text.
-            sub = (getattr(self, "_palette", {}) or {}).get("sub", "#95a5a6")
-            self.btn_clear_url.configure(text_color=sub)
-            setattr(self.btn_clear_url, "_theme_roles",
-                    {**self._BTN_ROLES["ghost"], "text_color": "sub"})
-            # _style_button drew the icon in the ghost label colour; the mark
-            # has to be redrawn in the muted one or it sits brighter than the
-            # control it belongs to.
-            setattr(self.btn_clear_url, "_icon_ink", "sub")
-            image = self._button_icon("close", sub)
-            if image is not None:
-                self.btn_clear_url.configure(image=image)
-        except Exception:
-            pass
-        self._url_clear_btn_visible = False
-
-        # Segmented toggle inside a neutral container.
-        action_row = ctk.CTkFrame(self.tab_downloader, fg_color="transparent")
-        action_row.pack(pady=(0, UITheme.RHYTHM), padx=UITheme.PAD_X, fill="x")
-
-        toggle_container = ctk.CTkFrame(
-            action_row, fg_color=pal.get("surface", UITheme.SURFACE_BG),
-            corner_radius=UITheme.RADIUS_LG, border_width=1,
-            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER))
-        toggle_container.pack(side="left", padx=(0, 12))
-
-        self._dl_format = tk.StringVar(value="audio")
-        self.btn_fmt_audio = ctk.CTkButton(
-            toggle_container, text="Audio", width=80, height=UITheme.H_SM,
-            corner_radius=UITheme.RADIUS_MD, border_width=0,
-            fg_color="transparent", text_color=UITheme.TOGGLE_INACTIVE_TEXT,
-            hover_color=UITheme.TOGGLE_INACTIVE_HOVER_FILL,
-            command=lambda: self._set_dl_format("audio"))
-        self.btn_fmt_audio.pack(side="left", padx=2, pady=2)
-        self.btn_fmt_video = ctk.CTkButton(
-            toggle_container, text="Video", width=80, height=UITheme.H_SM,
-            corner_radius=UITheme.RADIUS_MD, border_width=0,
-            fg_color="transparent", text_color=UITheme.TOGGLE_INACTIVE_TEXT,
-            hover_color=UITheme.TOGGLE_INACTIVE_HOVER_FILL,
-            command=lambda: self._set_dl_format("video"))
-        self.btn_fmt_video.pack(side="left", padx=2, pady=2)
-
-        self.btn_download = ctk.CTkButton(
-            action_row, text="Download now", width=160, height=UITheme.H_LG,
-            cursor="hand2", command=self._download_current)
-        self.btn_download.pack(side="left", padx=6, expand=True, fill="x")
-        self._style_button(self.btn_download, "primary")
-
-        self.btn_add_to_queue = ctk.CTkButton(
-            action_row, text="Add to queue", width=140, height=UITheme.H_LG,
-            cursor="hand2", command=self._add_current_to_queue,
-            fg_color=pal.get("surface", UITheme.SURFACE_BG) if (pal := getattr(self, "_palette", {}) or {}) else UITheme.SURFACE_BG,
-            hover_color=pal.get("hover", UITheme.SIDEBAR_HOVER) if (pal := getattr(self, "_palette", {}) or {}) else UITheme.SIDEBAR_HOVER,
-            text_color=pal.get("text", "#ecf0f1") if (pal := getattr(self, "_palette", {}) or {}) else "#ecf0f1",
-            corner_radius=UITheme.RADIUS_MD,
-            border_width=UITheme.BORDER_W,
-            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER) if (pal := getattr(self, "_palette", {}) or {}) else UITheme.SIDEBAR_HOVER)
-        self.btn_add_to_queue.pack(side="left", padx=6, expand=True, fill="x")
-
-        # Row 2: previews in a single row (was a 2x2 grid); stops are danger.
-        preview_frame = ctk.CTkFrame(self.tab_downloader, fg_color="transparent")
-        preview_frame.pack(pady=(0, UITheme.RHYTHM))
-        preview_frame.pack_forget()
-
-        self.btn_preview_audio = ctk.CTkButton(
-            preview_frame,
-            text="Preview Audio",
-            width=118, height=UITheme.H_SM,
-            cursor="hand2",
-            command=lambda: self._start_worker(self.preview_audio)
-        )
-        self.btn_preview_audio.grid(row=0, column=0, padx=4)
-        self._style_button(self.btn_preview_audio, "secondary", icon="play")
-        self.btn_stop_audio = ctk.CTkButton(
-            preview_frame,
-            text="Stop Audio",
-            width=118, height=UITheme.H_SM,
-            cursor="hand2",
-            command=self.stop_preview_audio,
-            state="disabled"
-        )
-        self.btn_stop_audio.grid(row=0, column=1, padx=4)
-        self._style_button(self.btn_stop_audio, "danger", icon="stop")
-        self.btn_stop_audio.grid_remove()
-
-        self.btn_preview_video = ctk.CTkButton(
-            preview_frame,
-            text="Preview Video",
-            width=118, height=UITheme.H_SM,
-            cursor="hand2",
-            command=lambda: self._start_worker(self.preview_video)
-        )
-        self.btn_preview_video.grid(row=0, column=2, padx=4)
-        self._style_button(self.btn_preview_video, "secondary", icon="play")
-        self.btn_stop_video = ctk.CTkButton(
-            preview_frame,
-            text="Stop Video",
-            width=118, height=UITheme.H_SM,
-            cursor="hand2",
-            command=self.stop_preview_video,
-            state="disabled"
-        )
-        self.btn_stop_video.grid(row=0, column=3, padx=4)
-        self._style_button(self.btn_stop_video, "danger", icon="stop")
-        self.btn_stop_video.grid_remove()
-
-        self.url_entry.bind("<Leave>", lambda e: self._restore_hover_detail())
-        # Enter = the obvious next action: one input downloads right away,
-        # a multi-URL paste goes to the queue. (#1 on the UI wish list.)
-        self.url_entry.bind("<Return>", self._on_url_enter)
-        self.url_entry.bind("<KP_Enter>", self._on_url_enter)
-        # Escape empties the box without leaving the field.
-        self.url_entry.bind("<Escape>", self._clear_url_entry)
-        self.url_entry.bind("<KeyRelease>", lambda e: self._on_url_changed())
-        # A paste that skips the keyboard (context menu) fires no KeyRelease
-        # on the entry; re-check right after the class binding inserted text.
-        self.url_entry.bind(
-            "<<Paste>>", lambda e: self.after(1, self._on_url_changed)
-        )
-        pal = getattr(self, "_palette", {}) or {}
-        pill_bg = pal.get("sidebar_active", UITheme.SIDEBAR_ACTIVE)
-
-        self._status_pill = ctk.CTkFrame(
-            self.tab_downloader,
-            corner_radius=15,
-            fg_color=pill_bg,
-        )
-        self._status_pill.pack(pady=(0, UITheme.RHYTHM), padx=UITheme.PAD_X)
-        self._status_pill.pack_forget()
-        setattr(self._status_pill, "_theme_roles", {"fg_color": "sidebar_active"})
-        self._status_dot = ctk.CTkLabel(
-            self._status_pill, text="●", font=UITheme.F(10),
-            text_color=pal.get("sub", UITheme.COLOR_GRAY),
-        )
-        self._status_dot.pack(side="left", padx=(14, 6), pady=(5, 5))
-        setattr(self._status_dot, "_theme_roles", {"text_color": "sub"})
-        self.dl_status = ctk.CTkLabel(
-            self._status_pill,
-            # Not a bare "System Ready": on a fresh launch that states the
-            # obvious and wastes the one line the user actually reads. It now
-            # says what to do next, and every later update_dl_status() call
-            # replaces it with the real outcome of the last action.
-            text="Ready",
-            font=UITheme.F(12),
-            text_color=_on_color(
-                pill_bg, pal.get("text", "#ecf0f1"), pal.get("bg", "#1e1e24")),
-        )
-        self.dl_status.pack(side="left", padx=(0, 14), pady=(5, 5))
-        setattr(self.dl_status, "_theme_roles", {"text_color": "text"})
-
-        # Progress row: bar + cancel side by side. Cancel only enables while
-        # a download is in flight, so it no longer deserves its own row.
-        # The whole row starts hidden: an idle bar reading 0% and a disabled
-        # Cancel sit in prime page space while telling the user nothing, and
-        # they pushed the settings and queue controls down the page. It appears
-        # the moment a download starts and goes away again when it ends.
-        self._progress_row = progress_row = ctk.CTkFrame(
-            self.tab_downloader,
-            fg_color=pal.get("surface", UITheme.SURFACE_BG),
-            corner_radius=UITheme.RADIUS_LG,
-            border_width=1,
-            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-        )
-        setattr(progress_row, "_theme_roles",
-                {"fg_color": "surface", "border_color": "hover"})
-        progress_row.pack(fill="x", padx=UITheme.PAD_X, pady=(0, UITheme.RHYTHM))
-        status_line = ctk.CTkFrame(progress_row, fg_color="transparent")
-        status_line.pack(fill="x", padx=12, pady=(10, 5))
-        self.dl_progress_status = ctk.CTkLabel(
-            status_line, text="Downloading...",
-            font=UITheme.F(12, "bold"), anchor="w")
-        self.dl_progress_status.pack(side="left")
-        self.dl_progress_text = ctk.CTkLabel(status_line, text="", font=UITheme.F(11), anchor="e")
-        self.dl_progress_text.pack(side="right")
-        controls_row = ctk.CTkFrame(progress_row, fg_color="transparent")
-        controls_row.pack(fill="x", padx=12, pady=(2, 10))
-        self.progress_bar = ctk.CTkProgressBar(controls_row, width=200,
-                                               height=8)
-        self.progress_bar.set(0)
-        self.progress_bar.pack(side="left", fill="x", expand=True,
-                               padx=(0, 12))
-        self.btn_cancel_download = ctk.CTkButton(
-            controls_row,
-            text="Cancel", width=80, height=UITheme.H_SM,
-            cursor="hand2",
-            command=self._cancel_active_download,
-            state="disabled",
-        )
-        self.btn_cancel_download.pack(side="right")
-        self._style_button(self.btn_cancel_download, "danger", icon="close")
-        progress_row.pack_forget()
-
-        self.dl_detail = ctk.CTkLabel(self.tab_downloader, text="", font=UITheme.F(11), text_color="#95a5a6")
-        self._pack_h_if_used(self.dl_detail, pady=(0, UITheme.RHYTHM // 2))
-
-        # Speed + ETA label below progress bar
-        self.dl_speed_lbl = ctk.CTkLabel(self.tab_downloader, text="", font=UITheme.F(11), text_color="#7f8c8d")
-        self._pack_h_if_used(self.dl_speed_lbl, pady=(0, UITheme.RHYTHM))
-
-        # Options row: quality (left) + folder control (right), aligned to input width.
-        options_row = ctk.CTkFrame(self.tab_downloader, fg_color="transparent")
-        options_row.pack(fill="x", padx=UITheme.PAD_X, pady=(0, UITheme.RHYTHM))
-
-        self.quality_lbl = ctk.CTkLabel(options_row, text="Audio quality:", font=UITheme.F(12))
-        self.quality_lbl.pack(side="left", padx=(0, 8))
-        self.fmt_option = ctk.CTkOptionMenu(
-            options_row,
-            width=190,
-            values=[p["label"] for p in downloader.AUDIO_FORMATS.values()],
-            command=self._on_dl_quality_change,
-        )
-        self.fmt_option.set(
-            downloader.AUDIO_FORMATS.get(
-                downloader.get_audio_format(), {"label": "MP3 (VBR High)"}
-            )["label"]
-        )
-        self.fmt_option.pack(side="left")
-        self._style_option_menu(self.fmt_option)
-        self._set_dl_format(self._dl_format.get())
-        try:
-            pal = getattr(self, "_palette", {}) or {}
-            self.fmt_option.configure(fg_color=pal.get("surface", UITheme.SURFACE_BG),
-                                      border_color=pal.get("hover", UITheme.SIDEBAR_HOVER))
-        except Exception:
-            pass
-
-        # Compact folder control on the right.
-        pal = getattr(self, "_palette", {}) or {}
-        self.save_folder_lbl = ctk.CTkButton(
-            options_row,
-            text="",
-            width=260, height=UITheme.H_CTRL,
-            fg_color=pal.get("surface", UITheme.SURFACE_BG),
-            hover_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-            corner_radius=UITheme.RADIUS_MD,
-            cursor="hand2",
-            command=self._choose_save_folder,
-            text_color=pal.get("text", "#ecf0f1"),
-        )
-        self.save_folder_lbl.pack(side="right", padx=(12, 0))
-        self._style_button(self.save_folder_lbl, "ghost", bordered=True, icon="folder")
-        self._update_save_folder_label()
-
-        self.dl_context_frame = ctk.CTkFrame(
-            self.tab_downloader, fg_color="transparent")
-        self.dl_context_frame.pack(
-            fill="both", expand=True, padx=UITheme.PAD_X,
-            pady=(UITheme.RHYTHM, 8))
-        self.dl_context_divider = ctk.CTkFrame(
-            self.dl_context_frame,
-            height=1,
-            fg_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-        )
-        self.dl_context_divider.pack(fill="x", pady=(0, 10))
-        setattr(self.dl_context_divider, "_theme_roles",
-                {"fg_color": "hover"})
-        discovery_header = ctk.CTkFrame(
-            self.dl_context_frame, fg_color="transparent")
-        discovery_header.pack(fill="x", pady=(0, 6))
-        self.dl_context_title = ctk.CTkLabel(
-            discovery_header, text="Discover music",
-            font=UITheme.F(14, "bold"), anchor="w")
-        self.dl_context_title.pack(side="left", fill="x", expand=True)
-        self.track_search_provider_var = ctk.StringVar(value="YouTube")
-        self.track_search_provider = ctk.CTkSegmentedButton(
-            discovery_header, values=["YouTube", "SoundCloud"],
-            variable=self.track_search_provider_var,
-            command=self._on_track_search_provider_change,
-            height=UITheme.H_SM,
-        )
-        self.track_search_provider.pack(side="right")
-        setattr(self.track_search_provider, "_theme_roles",
-                {"selected_color": "accent",
-                 "selected_hover_color": "accent_hover",
-                 "unselected_color": "sidebar",
-                 "unselected_hover_color": "hover",
-                 "text_color": "text", "fg_color": "surface"})
-        self.dl_context_hint = ctk.CTkLabel(
-            self.dl_context_frame,
-            text="Search by title, artist, or mood; choose a result to load its link.",
-            font=UITheme.F(11),
-            text_color=pal.get("sub", "#95a5a6"),
-            anchor="w", justify="left",
-        )
-        setattr(self.dl_context_hint, "_theme_roles", {"text_color": "sub"})
-        self.dl_context_hint.pack(fill="x", pady=(0, 8))
-        self.dl_discovery_empty = ctk.CTkFrame(
-            self.dl_context_frame,
-            fg_color=pal.get("surface", UITheme.SURFACE_BG),
-            corner_radius=UITheme.RADIUS_LG,
-            border_width=1,
-            border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-        )
-        setattr(self.dl_discovery_empty, "_theme_roles",
-                {"fg_color": "surface", "border_color": "hover"})
-        empty_copy = ctk.CTkFrame(
-            self.dl_discovery_empty, fg_color="transparent")
-        empty_copy.pack(fill="x", padx=12, pady=12)
-        ctk.CTkLabel(
-            empty_copy, text="Try a quick search",
-            font=UITheme.F(13, "bold"), anchor="center",
-        ).pack(fill="x", pady=(0, 8))
-        self.dl_search_examples = ctk.CTkFrame(
-            empty_copy, fg_color="transparent")
-        self.dl_search_examples.pack(anchor="center")
-        self.dl_search_example_buttons = []
-        example_queries = (
-            ("lofi beats", 94),
-            ("jazz for focus", 112),
-            ("ambient mix", 100),
-        )
-        for query, width in example_queries:
-            button = ctk.CTkButton(
-                self.dl_search_examples,
-                text=query,
-                width=width,
-                height=UITheme.H_SM,
-                corner_radius=UITheme.RADIUS_MD,
-                border_width=1,
-                border_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-                fg_color=pal.get("sidebar", UITheme.SIDEBAR_BG),
-                hover_color=pal.get("hover", UITheme.SIDEBAR_HOVER),
-                text_color=pal.get("text", "#ecf0f1"),
-                command=lambda value=query: self._use_track_search_example(value),
-            )
-            button.pack(side="left", padx=3)
-            self.dl_search_example_buttons.append(button)
-        empty_hint = ctk.CTkLabel(
-            empty_copy,
-            text="Or type your own search above.",
-            font=UITheme.F(10), anchor="center",
-            text_color=pal.get("sub", "#95a5a6"),
-        )
-        empty_hint.pack(fill="x", pady=(8, 0))
-        setattr(empty_hint, "_theme_roles", {"text_color": "sub"})
-        self.dl_discovery_empty.pack(fill="x", expand=False, pady=(2, 0))
-        self.dl_search_results = ctk.CTkFrame(
-            self.dl_context_frame, fg_color="transparent")
-        self._track_search_generation = 0
-        self._track_search_after = None
-
-        # Outdated yt-dlp notice (hidden until a check finds one).
-        self._ytdlp_notice_lbl = ctk.CTkLabel(
-            self.tab_downloader,
-            text="",
-            font=UITheme.F(11, "bold"),
-            text_color="#f39c12",
-            wraplength=340,
-            justify="center",
-        )
-        self._pack_h_if_used(
-            self._ytdlp_notice_lbl, padx=UITheme.PAD_X,
-            pady=(UITheme.RHYTHM, UITheme.RHYTHM))
-
-        # place downloader frame in content area
-        self.tab_downloader.place(relx=0, rely=0, relwidth=1, relheight=1)
-
-        # Embedded preview panel (hidden until used; re-packs at the end
-        # when a preview starts, so build order here does not matter).
-        self.preview_panel = tk.Frame(self.tab_downloader, bg="black", width=280, height=170)
-        self.preview_panel.pack(pady=(4, 8))
-        self.preview_panel.pack_forget()
-
-        # --- Queue + Tag Editor controls ---
-        self._last_downloaded_file = None
-        self._last_dl_was_video = False
-
     def _pack_h_if_used(self, label, **pack_kwargs):
         """Pack a text row only while it has something to say.
 
@@ -1547,28 +1174,8 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         if len(self._split_input_urls(raw)) > 1:
             self._add_current_to_queue()
         else:
-            self._start_worker(self.download_mp3)
+            self._download_current()
         return "break"
-
-    def _add_current_to_queue_video(self):
-        """Add the current URL(s) to the queue as video (MP4)."""
-        self.show_toast("Adding video to queue...", "info")
-        raw = self.url_entry.get().strip()
-        if not raw:
-            self.show_toast("Please enter a URL first.", "warning")
-            return
-        urls = self._split_input_urls(raw)
-        if not urls:
-            self.show_toast("No valid URLs found.", "warning")
-            return
-        self._init_queue_manager()
-        if not self._queue_manager:
-            self.show_toast("Queue manager is not available.", "error")
-            return
-        try:
-            self._enqueue_urls(urls, is_video=True)
-        except Exception as e:
-            self.show_toast(f"Queue error: {e}", "error")
 
     def _set_dl_format(self, fmt: str):
         self._dl_format.set(fmt)
@@ -1611,7 +1218,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         pal = getattr(self, "_palette", {}) or {}
         color = (pal.get("accent", UITheme.COLOR_PRIMARY) if focused else
                  pal.get("hover", UITheme.SIDEBAR_HOVER))
-        self.url_entry.configure(border_color=color)
+        try:
+            getattr(self, "_dl_input_frame", self.url_entry).configure(
+                border_color=color)
+        except Exception:
+            self.url_entry.configure(border_color=color)
 
     def _audit_toggle_contrast(self):
         pairs = [
@@ -1625,6 +1236,11 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                 pass
 
     def _download_current(self):
+        raw = self.url_entry.get().strip()
+        urls = self._split_input_urls(raw)
+        if len(urls) > 1:
+            self._add_current_to_queue()
+            return
         if self._dl_format.get() == "video":
             self._start_worker(self.download_mp4)
         else:
@@ -1679,7 +1295,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             pass
         noun = "item" if added == 1 else "items"
         self.update_dl_status(f"Added {added} {noun} to queue.", "#27ae60")
-        self.show_toast(f"Added {added} {noun} to queue. Open Queue to view.", "success")
+        self.show_toast(f"Added {added} {noun}. Use the queue panel to start.", "success")
 
     # -----------------
     # Themed dialogs (replacement for the gray OS message boxes)
@@ -2013,7 +1629,10 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
     def update_speed_label(self, speed_text: str):
         """Update the speed/ETA label below the progress bar."""
-        self.after(0, lambda: self.dl_speed_lbl.configure(text=speed_text))
+        self._queue_download_ui_update(
+            "download_speed",
+            lambda: self.dl_speed_lbl.configure(text=speed_text),
+        )
 
     def _tag_target_text(self) -> str:
         """What the caption under "Edit Tags" says, given what has been saved."""
@@ -2331,12 +1950,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
 
 
     def update_dl_status(self, text, color):
-        themed = self._map_color(color)
         # Remember the palette role so a theme switch while a status is
         # showing repaints the pill instead of freezing the old hue.
-        role = LEGACY_HEX_ROLES.get(str(color).lower())
 
         def _apply():
+            themed = self._map_color(color)
+            role = LEGACY_HEX_ROLES.get(str(color).lower())
             # The status pill on the Downloader tab is the single home of
             # download status — there is deliberately no second copy in the
             # header (a duplicate "Finished!" up there was just noise).
@@ -2346,9 +1965,8 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                 if text.strip() and not progress_row.winfo_manager():
                     if not status_pill.winfo_manager():
                         status_pill.pack(
-                            before=self.save_folder_lbl.master,
-                            pady=(0, UITheme.RHYTHM),
-                            padx=UITheme.PAD_X,
+                            before=getattr(self.btn_download, "master", None),
+                            pady=(0, UITheme.RHYTHM), padx=20,
                         )
                 elif not text.strip() and status_pill.winfo_manager():
                     status_pill.pack_forget()
@@ -2374,34 +1992,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             except Exception:
                 pass
 
-        self.after(0, _apply)
-
-
-
-    def _set_hover_detail(self, text, color):
-        try:
-            self._dl_detail_backup_text = self.dl_detail.cget("text")
-            self._dl_detail_backup_color = self.dl_detail.cget("text_color")
-        except Exception:
-            self._dl_detail_backup_text = ""
-            self._dl_detail_backup_color = "#95a5a6"
-        self.update_dl_detail(text, color)
-
-    def _restore_hover_detail(self):
-        if hasattr(self, "_dl_detail_backup_text"):
-            self.update_dl_detail(self._dl_detail_backup_text, getattr(self, "_dl_detail_backup_color", "#95a5a6"))
-
-
-
-
-
-
-
-
-
-
-
-
+        self._queue_download_ui_update("download_status", _apply)
 
     # --- TAB 2 DESIGN ---
     def build_studio_view(self):
@@ -2984,7 +2575,8 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         for opt in ('fg_color', 'hover_color', 'border_color',
                     'text_color', 'progress_color', 'button_color',
                     'button_hover_color', 'label_fg_color',
-                    'label_text_color'):
+                    'label_text_color', 'scrollbar_button_color',
+                    'scrollbar_hover_color'):
             try:
                 cur = w.cget(opt)
             except Exception:
@@ -3118,7 +2710,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # Lazy pages are built only after any previous transition is settled.
         self._ensure_page_built(name)
         self.title_lbl.configure(text=page_titles.get(name, ''))
-
         target = pages.get(name)
         others = [frame for frame in pages.values() if frame is not target]
         previous = pages.get(getattr(self, "_current_page", None))
@@ -3132,6 +2723,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                 target.place(relx=0, rely=0, relwidth=1, relheight=1, x=0, y=0)
                 can_animate = (
                     getattr(self, "nav_anim_enabled", True)
+                    and sys.platform != "win32"
                     and previous is not None
                     and previous is not target
                     and previous.winfo_manager() == "place"
@@ -3265,13 +2857,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     # -----------------
     # Each major activity is a direct destination; the remaining groups are
     # the tools and preferences used alongside them.
-    _SB_GROUPS = (("WORKSPACE", ("downloader", "queue", "history")),
+    _SB_GROUPS = (("LIBRARY", ("downloader",)),
                   ("CREATE", ("studio", "aep")),
                   ("PREFERENCES", ("settings", "performance", "updates")))
     # Shown in each row's right slot, mirroring the <Control-N> bindings.
-    _SB_KEYS = {"downloader": "1", "queue": "2", "history": "3",
-                "studio": "4", "aep": "5", "settings": "6",
-                "performance": "7", "updates": "8"}
+    _SB_KEYS = {"downloader": "1", "studio": "2", "aep": "3",
+                "settings": "4", "performance": "5", "updates": "6"}
 
     def _build_sidebar(self):
         """Brand, grouped nav rows, badge slots, footer toggle, accent pill.
@@ -3288,9 +2879,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # row's mark is geometry the palette can ink, not an emoji the system
         # font gets to decide the size, weight and colour of.
         self._sb_items = {
-            'downloader': ('download', 'Downloads'),
-            'queue': ('queue', 'Queue'),
-            'history': ('history', 'History'),
+            'downloader': ('download', 'Download'),
             'studio': ('studio', 'Studio'),
             'aep': ('aep', 'AEP Convert'),
             'settings': ('settings', 'Appearance'),
@@ -3531,18 +3120,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             self._sb_press = None
             self._repaint_nav_rows()
 
-    def _refresh_sidebar_items(self):
-        """Keep the one label that differs per state honest, and repaint.
-
-        Deliberately does not touch row texts, fonts or positions: those are
-        identical collapsed and expanded (the rail clips them), which is the
-        whole reason the slide no longer pops. The footer word is only ever
-        legible when the rail is wide, so _sb_set_width can rewrite it while
-        it is clipped.
-        """
-        self._sb_set_footer_word(self._sb_shown)
-        self._repaint_nav_rows()
-
     def _sb_chevron(self):
         """The footer's arrow: it points the way a click will move the rail."""
         expanded = getattr(self, '_sb_shown', self._sidebar_expanded)
@@ -3574,10 +3151,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     def _sb_set_width(self, width):
         """The single place the rail's width is set.
 
-        The chips follow the rail so they keep their own rounded corners
-        instead of being sliced by its edge; everything *inside* a chip stays
-        put and is clipped by Tk, which is what makes the transition read as
-        a wipe rather than a reflow.
+        The chips keep one fixed width and the rail clips them on collapse.
+        Their content stays put, so expanding does not reflow or redraw every
+        row and the rounded edges remain stable.
         """
         w = max(UITheme.SB_W_COLLAPSED,
                 min(UITheme.SB_W_EXPANDED, int(round(width))))
@@ -3587,11 +3163,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         except Exception:
             pass
         self._sidebar_cur_w = w
-        for row in getattr(self, 'nav_buttons', {}).values():
-            try:
-                row.configure(width=inner)
-            except Exception:
-                pass
+        # Keep row canvases at their original width and let the rail clip
+        # them. Resizing every CTk canvas during collapse forces a redraw of all
+        # rounded surfaces at once; on Windows that produced a black flash.
         for widget, shrink in ((getattr(self, 'sb_toggle_btn', None), 0),
                                (getattr(self, '_sb_footer_sep', None), 4)):
             if widget is None:
@@ -4231,7 +3805,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self._focusables = rows + controls
         self._focus_saved = None
         self._focus_index = -1
-        self._press_saved = None
         self.bind("<Tab>", lambda _e: self._focus_step(1))
         self.bind("<Shift-Tab>", lambda _e: self._focus_step(-1))
         self.bind("<ISO_Left_Tab>", lambda _e: self._focus_step(-1))
@@ -4353,40 +3926,6 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             widget.configure(border_width=width, border_color=color)
         except Exception:
             pass
-
-    @staticmethod
-    def _press_tint(fill: str) -> str:
-        """A held-down version of *fill*: away from its own background."""
-        try:
-            dark = _rel_luminance(fill) < 0.45
-        except Exception:
-            dark = True
-        return _mix(fill, "#000000", 0.20) if dark else _mix(fill, "#ffffff", 0.24)
-
-    def _press_in(self, btn) -> None:
-        """Darken a button for as long as it is held."""
-        try:
-            fill = str(btn.cget("fg_color") or "")
-        except Exception:
-            return
-        if fill in ("", "transparent"):
-            return          # a ghost button has no fill to deepen
-        try:
-            self._press_saved = (btn, fill)
-            btn.configure(fg_color=self._press_tint(fill))
-        except Exception:
-            self._press_saved = None
-
-    def _press_out(self, btn) -> None:
-        """Put the button's own fill back."""
-        saved = getattr(self, "_press_saved", None)
-        if not saved or saved[0] is not btn:
-            return
-        try:
-            btn.configure(fg_color=saved[1])
-        except Exception:
-            pass
-        self._press_saved = None
 
     def _button_icon(self, name: str, ink: str, px: int = 18):
         """A CTkImage of drawn mark *name* in *ink*, for a button's ``image=``.
@@ -4530,15 +4069,9 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             setattr(btn, "_theme_roles", tag)
         except Exception:
             pass
-        # Press feedback. CTk gives a button a hover_color but no pressed color,
-        # so a click used to show nothing at all until the pointer came back off
-        # it. These go on additively so CTk's own click handling still runs.
+        # Keep CTk's native hover and click path. Reconfiguring fg_color on
+        # press/release forced a full canvas redraw and caused black flashes.
         try:
-            btn.bind("<ButtonPress-1>",
-                     lambda _e, b=btn: self._press_in(b), add="+")
-            btn.bind("<ButtonRelease-1>",
-                     lambda _e, b=btn: self._press_out(b), add="+")
-            btn.bind("<Leave>", lambda _e, b=btn: self._press_out(b), add="+")
             # ... and CustomTkinter binds no keys at all, so a button that has
             # been tabbed to cannot be pressed from the keyboard. Enter and space
             # are what every other control answers to, and invoke() is the same
@@ -4591,7 +4124,7 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
     # Palettes offered in the "Start from" menu. Every curated palette is
     # listed, minus the custom entry itself.
     _CUSTOM_START_THEMES = (
-        "TuneLab Dark", "Serika Dark", "Midnight", "Moon", "Nord",
+        "MediaDrop Dark", "TuneLab Dark", "Serika Dark", "Midnight", "Moon", "Nord",
         "Gruvbox Dark", "Dracula", "Tokyo Night", "Catppuccin Mocha",
         "Metropolis", "Velvet Purple", "Pure Purple", "Laserbeam", "Crimson",
         "Horizon", "Botanical", "Monokai", "Serika Light", "Solarized Light",
@@ -4681,12 +4214,12 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         return card
 
     def _bind_responsive_wraplength(
-            self, parent, *labels, maximum: int = 640,
+            self, parent, *labels, maximum: int = 640, minimum: int = 180,
             horizontal_inset: int = 40) -> None:
         """Keep wrapped copy inside its card as the window is resized."""
         def resize(event):
             wraplength = max(
-                180, min(maximum, int(event.width) - horizontal_inset))
+                minimum, min(maximum, int(event.width) - horizontal_inset))
             for label in labels:
                 label.configure(wraplength=wraplength)
 
@@ -4821,12 +4354,13 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
                                        text_color=panel_text)
                     done += 1
                 elif isinstance(widget, ctk.CTkSegmentedButton):
+                    roles = getattr(widget, "_theme_roles", None) or {}
                     widget.configure(
                         fg_color=pal.get("surface", UITheme.SURFACE_BG),
                         selected_color=accent,
                         selected_hover_color=pal.get(
                             "accent_hover", accent),
-                        unselected_color=pal.get("sidebar", panel),
+                        unselected_color=pal.get(roles.get("unselected_color"), panel),
                         unselected_hover_color=trough,
                         text_color=pal.get("text", "#ecf0f1"),
                     )
@@ -4851,6 +4385,42 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         self.apply_color_theme(CUSTOM_THEME_NAME)
         self._refresh_custom_theme_ui()
         return pal
+
+    def _nearest_ctk_surface(self, widget, fallback):
+        """Resolve a CTk widget's current parent fill for transparent corners."""
+        node = getattr(widget, "master", None)
+        while node is not None:
+            if isinstance(node, ctk.CTkBaseClass):
+                try:
+                    fill = node.cget("fg_color")
+                except Exception:
+                    fill = None
+                if isinstance(fill, (tuple, list)) and len(fill) == 2:
+                    fill = fill[0] if ctk.get_appearance_mode() == "Light" else fill[1]
+                if isinstance(fill, str) and fill.lower() not in ("transparent", ""):
+                    return fill
+            node = getattr(node, "master", None)
+        return fallback
+
+    def _sync_ctk_corner_backgrounds(self, palette):
+        """Repaint CTk corner masks against the newly themed parent surfaces.
+
+        CTk stores each widget's background fill at construction time. After a
+        light/dark switch, foreground colors changed but transparent rounded
+        corners still revealed the old parent shade (the gray-square artifact).
+        """
+        fallback = palette.get("bg", UITheme.SURFACE_BG)
+        for widget in self._iter_widgets():
+            if not isinstance(widget, ctk.CTkBaseClass):
+                continue
+            fill = self._nearest_ctk_surface(widget, fallback)
+            try:
+                current = widget.cget("bg_color")
+                if isinstance(current, str) and current.lower() == str(fill).lower():
+                    continue
+                widget.configure(bg_color=fill)
+            except Exception:
+                continue
 
     def set_custom_role(self, role: str, value) -> bool:
         """Set one role of the custom palette. False if *value* is not a colour."""
@@ -4977,7 +4547,8 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
             roles_seen = ('fg_color', 'hover_color', 'border_color',
                           'text_color', 'progress_color', 'button_color',
                           'button_hover_color', 'label_fg_color',
-                          'label_text_color')
+                          'label_text_color', 'scrollbar_button_color',
+                          'scrollbar_hover_color')
             for w in self._iter_widgets():
                 try:
                     roles = getattr(w, '_theme_roles', None)
@@ -5063,12 +4634,13 @@ class UniversalAudioStudio(ctk.CTk, UiSplitsMixin, QueuePageMixin,
         # tkinter.Menu), so they are repainted separately - without this the
         # Performance page's background stayed on the old palette.
         self._style_composites(pal)
+        self._sync_ctk_corner_backgrounds(pal)
         # Button icons are pictures, so they do not re-tint themselves the way a
         # colour option does: each one is redrawn in whatever ink its button's
         # new label colour resolved to.
         self._refresh_button_icons()
 
-        # Header + rail text accents
+        # Rail text and the hidden page title are palette-driven.
         try:
             self.title_lbl.configure(text_color=pal['text'])
         except Exception:
@@ -5239,4 +4811,4 @@ if __name__ == "__main__":
     import main
 
     _setup_logging()
-    main.run(UniversalAudioStudio)
+    main.run()

@@ -755,14 +755,14 @@ class UpdatesPageMixin:
             def push_banner():
                 self.update_dl_detail(
                     f"yt-dlp update available ({local} -> {latest}). Open the "
-                    f"Update Center (Ctrl+8) to install it.",
+                    f"Update Center (Ctrl+6) to install it.",
                     "#f39c12",
                 )
                 # The detail label only lives on the Downloader tab; a toast
                 # carries the same notice to whatever tab is on screen.
                 self.show_toast(
                     f"yt-dlp update available ({local} -> {latest}) - see "
-                    f"the Update Center (Ctrl+8).",
+                    f"the Update Center (Ctrl+6).",
                     "warning",
                     duration=6000,
                 )

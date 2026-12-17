@@ -187,14 +187,19 @@ class UrlEnterBindingTests(unittest.TestCase):
 
     def test_url_entry_binds_enter(self):
         src = _source()
-        self.assertIn('self.url_entry.bind("<Return>", self._on_url_enter)', src)
-        self.assertIn('self.url_entry.bind("<KP_Enter>", self._on_url_enter)', src)
+        # Enter inserts a new line in the multiline field; Ctrl+Enter starts
+        # the download action without sacrificing the one-link-per-line flow.
+        self.assertIn('self.url_entry.bind("<Return>", lambda _event: None)', src)
+        self.assertIn('self.url_entry.bind("<Control-Return>", self._on_url_enter)', src)
 
     def test_handler_routes_bulk_input_to_the_queue_and_single_to_download(self):
         body = _method_source("_on_url_enter")
         self.assertIn("_add_current_to_queue", body)  # multi-URL paste
-        self.assertIn("download_mp3", body)           # single input
+        self.assertIn("_download_current()", body)    # single input honors format
         self.assertIn('"break"', body)                # no focus jump / bell
+        current = _method_source("_download_current")
+        self.assertIn("self.download_mp3", current)
+        self.assertIn("self.download_mp4", current)
 
     def test_handler_respects_an_in_flight_download(self):
         body = _method_source("_on_url_enter")
@@ -327,9 +332,9 @@ class PasteAnywhereTests(unittest.TestCase):
         self.assertIs(app.aep_convert_btn.master, app.aep_output_card)
         self.assertEqual(app.aep_convert_btn.cget("state"), "disabled")
         self.assertIs(app.aep_progress.master, app.aep_output_card)
-        self.assertIn("are not migrated",
+        self.assertIn("does not migrate",
                       app.aep_compatibility_note.cget("text"))
-        self.assertIn("Test the converted copy",
+        self.assertIn("Test a converted copy",
                       app.aep_compatibility_note.cget("text"))
 
     def test_aep_target_options_follow_theme_and_allow_reselection(self):
@@ -369,7 +374,21 @@ class PasteAnywhereTests(unittest.TestCase):
             [year for year, button in app.aep_year_buttons
              if button.cget("state") == "disabled"],
             [2020, 2021, 2022])
-        self.assertIn("matte layer id", app.aep_target_help.cget("text"))
+        help_text = app.aep_target_help.cget("text")
+        self.assertIn("matte layer id", help_text)
+        self.assertIn("AE 2023", help_text)
+        self.assertIn("Unavailable targets: 2020, 2021, 2022", help_text)
+        self.assertIn("AE 2023 to AE 2020", help_text)
+        self.assertIn("cannot migrate that project structure", help_text)
+
+        app.aep_best_effort_var.set(True)
+        app._on_aep_best_effort_change()
+        self.assertTrue(all(button.cget("state") == "normal"
+                            for _, button in app.aep_year_buttons))
+        self.assertIn("Best-effort enabled",
+                      app.aep_target_help.cget("text"))
+        app.aep_best_effort_var.set(False)
+        app._on_aep_best_effort_change()
 
         app._aep_version_ready("Saved by AE 2021 preset.", "ffx:93.29")
         self.assertTrue(all(button.cget("state") == "normal"
@@ -460,12 +479,14 @@ class PasteAnywhereTests(unittest.TestCase):
                 app, "after",
                 side_effect=lambda _delay, callback: callbacks.append(callback),
         ), mock.patch.object(app, "_aep_batch_convert_done") as finished:
-            app._aep_convert_worker(2026, paths)
+            app._aep_convert_worker(2026, paths, allow_unsafe=True)
             for callback in callbacks:
                 callback()
 
         self.assertEqual(
             [call.args[0] for call in convert.call_args_list], list(paths))
+        self.assertTrue(all(call.kwargs["allow_unsafe"]
+                            for call in convert.call_args_list))
         finished.assert_called_once()
         outcomes = finished.call_args.args[0]
         self.assertEqual(len(outcomes), 2)
@@ -581,7 +602,8 @@ class PasteAnywhereTests(unittest.TestCase):
         app._show_track_search_message("Paste a link or search.")
         self.assertEqual(
             app.dl_discovery_empty.winfo_manager(), "pack")
-        self.assertFalse(app.dl_search_results.winfo_manager())
+        self.assertFalse(app.dl_search_results._parent_frame.winfo_manager())
+        self.assertFalse(app.dl_search_results._parent_canvas.winfo_manager())
 
     def test_a_visible_field_keeps_its_own_paste(self):
         app = self.app
@@ -838,10 +860,44 @@ class ProgressTitleTests(unittest.TestCase):
     def test_progress_bar_updates_the_window_title(self):
         body = _method_source("update_progress_bar")
         self.assertIn("self.title(", body)
+        self.assertIn("_queue_download_ui_update", body)
 
     def test_title_resets_when_the_download_finishes(self):
         body = _method_source("_finalize_download")
         self.assertIn('self.title("TuneLab")', body)
+        self.assertIn("_flush_download_ui_updates()", body)
+
+
+@requires_ctk
+class DownloadUiCoalescingTests(unittest.TestCase):
+    def test_worker_updates_keep_only_the_latest_value_per_field(self):
+        app = SimpleNamespace(
+            _tk_main_thread=threading.current_thread(),
+            _download_ui_update_lock=threading.Lock(),
+            _download_ui_pending={},
+            _download_ui_flush_scheduled=False,
+            after=mock.Mock(),
+        )
+        app._flush_download_ui_updates = (
+            lambda: ui.UniversalAudioStudio._flush_download_ui_updates(app))
+        values = []
+
+        def enqueue_updates():
+            for value in range(20):
+                ui.UniversalAudioStudio._queue_download_ui_update(
+                    app, "progress", values.append, value)
+
+        worker = threading.Thread(target=enqueue_updates)
+        worker.start()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        app.after.assert_called_once()
+
+        ui.UniversalAudioStudio._flush_download_ui_updates(app)
+
+        self.assertEqual(values, [19])
+        self.assertFalse(app._download_ui_pending)
+        self.assertFalse(app._download_ui_flush_scheduled)
 
 
 class ToastTests(unittest.TestCase):
@@ -1288,9 +1344,9 @@ class StatusPillTests(unittest.TestCase):
     def test_active_progress_has_a_themed_container_and_compact_controls(self):
         body = _method_source("build_downloader_view")
         self.assertIn('border_color=pal.get("hover"', body)
-        self.assertIn('{"fg_color": "surface", "border_color": "hover"}', body)
-        self.assertIn("controls_row", body)
-        self.assertIn('height=8', body)
+        self.assertIn('{"fg_color": "bg", "border_color": "hover"}', body)
+        self.assertIn("progress_line", body)
+        self.assertIn("height=UITheme.H_PROGRESS", body)
 
     def test_status_updates_recolor_the_dot(self):
         self.assertIn("_status_dot", _method_source("update_dl_status"))
@@ -1301,11 +1357,11 @@ class DownloaderSummaryTests(unittest.TestCase):
 
     def test_source_field_is_prominent_without_nested_summary_cards(self):
         body = _method_source("build_downloader_view")
-        self.assertIn("height=48", body)
+        self.assertIn("height=UITheme.H_SOURCE", body)
         self.assertIn('self.url_entry.bind("<FocusIn>"', body)
         self.assertIn('self.url_entry.bind("<FocusOut>"', body)
-        self.assertIn("self.url_entry = ctk.CTkEntry(\n            self.tab_downloader", body)
-        self.assertNotIn("input_card", body)
+        self.assertIn("self.url_entry = _URLTextBox(\n            input_wrap", body)
+        self.assertIn("input_wrap = ctk.CTkFrame", body)
         self.assertNotIn("dl_summary_", body)
 
     def test_input_only_updates_the_existing_status_line(self):
@@ -1320,16 +1376,15 @@ class DownloaderSummaryTests(unittest.TestCase):
     def test_idle_space_is_used_for_unboxed_search_guidance_and_results(self):
         body = _method_source("build_downloader_view")
         self.assertIn("self.dl_context_frame = ctk.CTkFrame", body)
-        self.assertIn('self.dl_context_frame, fg_color="transparent"', body)
-        self.assertIn("self.dl_context_divider", body)
-        self.assertIn('{"fg_color": "hover"}', body)
+        self.assertIn('self.dl_context_frame = ctk.CTkFrame(discover', body)
+        self.assertIn("self._dl_discover_card = discover", body)
         self.assertIn("self.dl_search_results", body)
         self.assertIn('self.url_entry.bind("<KeyRelease>"', body)
         self.assertIn("_schedule_track_search()", _method_source("_on_url_changed"))
         self.assertIn("self.after(\n            450", _method_source("_schedule_track_search"))
         self.assertIn(
             'values=["YouTube", "SoundCloud"]', body)
-        self.assertIn('row, text="Use track"', _method_source(
+        self.assertIn('row, text="Use"', _method_source(
             "_show_track_search_results"))
 
     def test_search_only_runs_for_non_url_input_and_stale_results_are_dropped(self):
@@ -1374,19 +1429,68 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
         cls._tmpdir.cleanup()
 
     def test_idle_actions_distinguish_immediate_download_from_queueing(self):
-        self.assertEqual(self.app.btn_download.cget("text"), "Download now")
+        self.assertEqual(self.app.btn_download.cget("text"), "Start download")
         self.assertEqual(self.app.btn_add_to_queue.cget("text"), "Add to queue")
 
-    def test_empty_discovery_offers_clickable_search_examples(self):
+    def test_compact_layout_groups_queue_discovery_and_recent(self):
         app = self.app
-        self.assertEqual(
-            [button.cget("text") for button in app.dl_search_example_buttons],
-            ["lofi beats", "jazz for focus", "ambient mix"],
+        self.assertLess(app.url_entry.cget("height"), 60)
+        self.assertLessEqual(app.url_entry.cget("height"), 30)
+        self.assertIsInstance(app.home_scroll, ctk.CTkFrame)
+        self.assertNotIsInstance(app.home_scroll, ctk.CTkScrollableFrame)
+        self.assertIs(app.queue_preview_card.master, app.side_frame)
+        self.assertIs(app._dl_discover_card.master, app.side_frame)
+        self.assertIs(app.recent_card.master, app.side_frame)
+        self.assertIs(app.recent_count.master.master.master, app.recent_card)
+        recent_parent = app.recent_rows
+        while recent_parent is not None and recent_parent is not app.side_frame:
+            recent_parent = getattr(recent_parent, "master", None)
+        self.assertIs(recent_parent, app.side_frame)
+        self.assertGreaterEqual(app.fmt_option.cget("width"), 180)
+        packed = app.dl_form_card.pack_slaves()
+        order = [app.paste_links_label, app.paste_links_hint, app._dl_input_frame,
+                 app.download_options_label, app.download_options_row,
+                 app.save_folder_row, app.btn_download.master,
+                 app.preview_frame]
+        self.assertEqual(sorted(order, key=packed.index), order)
+        self.assertIs(app.preview_controls.master, app.preview_frame)
+        self.assertEqual(app.btn_download.cget("font"), app.btn_add_to_queue.cget("font"))
+        app.update_idletasks()
+        self.assertLessEqual(
+            app._dl_input_frame.winfo_x() + app._dl_input_frame.winfo_width(),
+            app.dl_form_card.winfo_width(),
         )
-        with mock.patch.object(app, "_schedule_track_search") as schedule:
-            app.dl_search_example_buttons[0].invoke()
-        self.assertEqual(app.url_entry.get(), "lofi beats")
-        schedule.assert_called_once_with()
+        self.assertIn(app._home_single_column, (True, False))
+
+    def test_discovery_stays_compact_without_quick_search_chips(self):
+        app = self.app
+        self.assertFalse(hasattr(app, "dl_search_example_buttons"))
+        self.assertEqual(
+            app.track_search_provider.cget("values"), ["YouTube", "SoundCloud"])
+
+    def test_recent_list_scrolls_inside_its_card_and_shows_full_history_slice(self):
+        app = self.app
+        self.assertIsInstance(app.recent_rows, ctk.CTkScrollableFrame)
+        original_history = app._history_entries
+        try:
+            app._history_entries = lambda: [
+                {"url": f"https://example.com/{i}", "title": f"Track {i}",
+                 "completed_at": i, "filepath": "", "is_video": False}
+                for i in range(7, 0, -1)
+            ]
+            app._home_recent_signature = None
+            app._refresh_home_recent(_entries=[
+                {"url": f"https://example.com/{i}", "title": f"Track {i}",
+                 "completed_at": i, "filepath": "", "is_video": False}
+                for i in range(7, 0, -1)
+            ])
+            rows = [child for child in app.recent_rows.winfo_children()
+                    if hasattr(child, "_recent_entry")]
+            self.assertEqual(len(rows), 7)
+            self.assertEqual(app.recent_rows.cget("height"), 174)
+            self.assertEqual(app.recent_rows._parent_frame.cget("height"), 174)
+        finally:
+            app._history_entries = original_history
 
     def test_idle_status_prompt_is_hidden_until_input_is_entered(self):
         app = self.app
@@ -1399,6 +1503,22 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
         app._on_url_changed()
         app.update()
         self.assertEqual(app._status_pill.winfo_manager(), "pack")
+
+    def test_clear_source_control_overlays_the_field(self):
+        app = self.app
+        app.url_entry.delete(0, "end")
+        app._sync_clear_btn()
+        app.update_idletasks()
+        self.assertNotEqual(app.btn_clear_url.winfo_manager(), "place")
+
+        app.url_entry.insert(0, "https://example.com/audio")
+        app._sync_clear_btn()
+        app.update_idletasks()
+        self.assertEqual(app.btn_clear_url.winfo_manager(), "place")
+        app.btn_clear_url.invoke()
+        app.update_idletasks()
+        self.assertEqual(app.url_entry.get(), "")
+        self.assertNotEqual(app.btn_clear_url.winfo_manager(), "place")
 
     def test_selecting_a_result_loads_its_url_and_returns_to_link_guidance(self):
         app = self.app
@@ -1423,7 +1543,7 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
         use_button = next(
             child for child in app.dl_search_results.winfo_children()[0]
             .winfo_children() if isinstance(child, ctk.CTkButton))
-        self.assertEqual(use_button.cget("text"), "Use track")
+        self.assertEqual(use_button.cget("text"), "Use")
         use_button.cget("command")()
         self.assertEqual(
             app.url_entry.get(), "https://youtube.com/watch?v=abc")
@@ -1455,7 +1575,7 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
         self.assertEqual(app.track_search_provider_var.get(), "YouTube")
         roles = app.track_search_provider._theme_roles
         self.assertEqual(roles["selected_color"], "accent")
-        self.assertEqual(roles["unselected_color"], "sidebar")
+        self.assertEqual(roles["unselected_color"], "sidebar_active")
         app.url_entry.delete(0, "end")
         app.url_entry.insert(0, "new query")
         with mock.patch.object(app, "_schedule_track_search") as schedule:
@@ -1469,6 +1589,67 @@ class DownloaderSearchPreviewTests(unittest.TestCase):
             None,
         )
         self.assertFalse(app.dl_search_results.winfo_children())
+
+    def test_download_home_queue_actions_work_without_a_queue_page(self):
+        app = self.app
+        item = SimpleNamespace(
+            status="pending", title="Queued track",
+            url="https://example.com/track", is_video=False,
+        )
+        manager = SimpleNamespace(
+            items=[item], is_running=False,
+            start=mock.Mock(), remove_at=mock.Mock(return_value=True),
+        )
+        app._queue_manager = manager
+        app._queue_initialized = True
+        app._refresh_download_queue_preview()
+        self.assertEqual(app.btn_home_queue_start.cget("state"), "normal")
+        before = tuple(map(id, app.queue_preview_rows.winfo_children()))
+        app._refresh_download_queue_preview()
+        self.assertEqual(
+            tuple(map(id, app.queue_preview_rows.winfo_children())), before)
+        app.btn_home_queue_start.invoke()
+        manager.start.assert_called_once_with()
+        remove = next(
+            child for child in app.queue_preview_rows.winfo_children()[0]
+            .winfo_children() if isinstance(child, ctk.CTkButton)
+            and child.cget("text") == "×")
+        remove.invoke()
+        manager.remove_at.assert_called_once_with(0)
+
+    def test_recent_download_row_loads_its_source_link(self):
+        app = self.app
+        original_history = app._history_entries
+        long_title = "A saved track with a long title that should wrap in its row"
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3") as media:
+                app._history_entries = lambda: [{
+                    "title": long_title, "filepath": media.name,
+                    "url": "https://example.com/saved-track",
+                    "status": "done", "is_video": False,
+                }]
+                app._refresh_home_recent(_entries=[{
+                    "title": long_title, "filepath": media.name,
+                    "url": "https://example.com/saved-track",
+                    "status": "done", "is_video": False,
+                }])
+                row = next(child for child in app.recent_rows.winfo_children()
+                           if getattr(child, "_recent_entry", {}).get("title") == long_title)
+                text_group = next(child for child in row.winfo_children()
+                                  if isinstance(child, ctk.CTkFrame))
+                title = next(child for child in text_group.winfo_children()
+                             if isinstance(child, ctk.CTkLabel))
+                self.assertEqual(title.cget("text"), long_title)
+                app.update_idletasks()
+                self.assertGreaterEqual(title.cget("wraplength"), 90)
+                self.assertLessEqual(title.cget("wraplength"), 220)
+                use_link = next(child for child in row.winfo_children()
+                                if isinstance(child, ctk.CTkButton))
+                use_link.invoke()
+                self.assertEqual(
+                    app.url_entry.get(), "https://example.com/saved-track")
+        finally:
+            app._history_entries = original_history
 
     def test_context_is_hidden_during_download_progress_and_restored_after(self):
         app = self.app
@@ -1842,7 +2023,8 @@ class SidebarRailTests(unittest.TestCase):
     def test_the_rail_resizes_through_one_clamped_helper(self):
         body = _method_source("_sb_set_width")
         self.assertIn("self.sidebar.configure(width=w)", body)
-        self.assertIn("row.configure(width=inner)", body)   # chips follow the edge
+        self.assertNotIn("row.configure(width=inner)", body)  # rail clips fixed-width rows
+        self.assertIn("Keep row canvases at their original width", body)
         self.assertIn("self._sidebar_cur_w = w", body)      # frames read this back
         self.assertIn("max(UITheme.SB_W_COLLAPSED", body)   # never past either end
         self.assertIn("min(UITheme.SB_W_EXPANDED", body)
@@ -2035,7 +2217,9 @@ class SidebarRailTests(unittest.TestCase):
                          UITheme.SB_PAD_X + UITheme.SB_TEXT_X)
         build = _method_source("_build_sidebar")
         # Wordmark + group headers live directly in the rail, so they use it...
-        self.assertEqual(build.count("x=UITheme.SB_LABEL_X"), 2)
+        self.assertIn("self.sb_brand.place(x=UITheme.SB_LABEL_X", build)
+        self.assertIn("hdr.place(x=UITheme.SB_LABEL_X", build)
+        self.assertIn("self.sb_toggle_lbl.place(x=UITheme.SB_TEXT_X", build)
         # ...while a row's label is chip-local and keeps the other constant.
         self.assertIn("tx.place(x=UITheme.SB_TEXT_X, y=1)",
                       _method_source("_make_nav_row"))
@@ -2299,14 +2483,11 @@ class KeyboardAndPressTests(unittest.TestCase):
         self.assertIn("CTkCheckBox", _method_source("_collect_focusables"))
         self.assertIn("toggle", _method_source("_collect_focusables"))
 
-    def test_a_held_button_shows_a_press_and_gives_its_fill_back(self):
+    def test_button_clicks_do_not_reconfigure_fills(self):
         style = _method_source("_style_button")
-        self.assertIn("self._press_in(b)", style)
-        self.assertIn("self._press_out(b)", style)
-        self.assertIn("_mix(fill", _method_source("_press_tint"))
-        self.assertIn("fg_color=saved[1]", _method_source("_press_out"))
-        # A ghost button has no fill to deepen, and must not be given one.
-        self.assertIn('"transparent"', _method_source("_press_in"))
+        self.assertNotIn("_press_in(b)", style)
+        self.assertNotIn("_press_out(b)", style)
+        self.assertIn("Keep CTk's native hover and click path", style)
 
     def test_the_ring_puts_the_border_it_found_back(self):
         # The control left behind has to look exactly as the mouse left it: a
@@ -2345,13 +2526,19 @@ class RailKeyboardTests(unittest.TestCase):
         first = self.app._focusables[0]
         self.assertEqual(getattr(first, "_nav_name", None), "downloader")
 
-    def test_download_queue_and_history_are_separate_sidebar_pages(self):
+    def test_queue_is_integrated_into_download_and_not_a_sidebar_page(self):
         app = self.app
         self.assertIs(app.tab_downloads.master, app.content_frame)
         self.assertIs(app.tab_downloader.master, app.tab_downloads)
         self.assertIs(app.tab_queue.master, app.content_frame)
         self.assertIs(app.tab_history.master, app.content_frame)
         self.assertFalse(hasattr(app, "downloads_section_tabs"))
+
+        self.assertNotIn("queue", app.nav_buttons)
+        self.assertNotIn("history", app.nav_buttons)
+        self.assertFalse(hasattr(app, "sb_privacy_card"))
+        self.assertTrue(hasattr(app, "btn_home_queue_start"))
+        self.assertTrue(hasattr(app, "btn_home_queue_cancel"))
 
         for route, title in (("downloader", "Downloads"),
                              ("queue", "Queue"),
@@ -2360,8 +2547,11 @@ class RailKeyboardTests(unittest.TestCase):
             app.update_idletasks()
             self.assertEqual(app._current_page, route)
             self.assertEqual(app.title_lbl.cget("text"), title)
-            self.assertEqual(app.nav_buttons[route]._nav_name, route)
-            self.assertEqual(app._active_nav_name, route)
+            if route in ("queue", "history"):
+                self.assertNotIn(route, app.nav_buttons)
+            else:
+                self.assertEqual(app.nav_buttons[route]._nav_name, route)
+                self.assertEqual(app._active_nav_name, route)
             selected = {
                 "downloader": app.tab_downloads,
                 "queue": app.tab_queue,
@@ -2407,9 +2597,13 @@ class RailKeyboardTests(unittest.TestCase):
             app.update_idletasks()
 
             app.show_frame("queue")
-            self.assertIs(app._page_transition_target, app.tab_queue)
             self.assertEqual(app.tab_queue.winfo_manager(), "place")
-            self.assertEqual(app.tab_downloads.winfo_manager(), "place")
+            if sys.platform == "win32":
+                self.assertIsNone(app._page_transition_target)
+                self.assertEqual(app.tab_downloads.winfo_manager(), "")
+            else:
+                self.assertIs(app._page_transition_target, app.tab_queue)
+                self.assertEqual(app.tab_downloads.winfo_manager(), "place")
 
             app._finish_page_transition(pages)
             self.assertEqual(app.tab_queue.place_info()["x"], "0")
@@ -2989,8 +3183,10 @@ class CustomThemeEditorTests(unittest.TestCase):
             self.assertEqual(late_label.cget("text_color"),
                              target_palette["sub"])
             self.assertEqual(self.app.btn_add_to_queue.cget("fg_color"),
-                             target_palette["surface"])
+                             "transparent")
             self.assertEqual(self.app.btn_add_to_queue.cget("hover_color"),
+                             target_palette["hover"])
+            self.assertEqual(self.app.btn_add_to_queue.cget("border_color"),
                              target_palette["hover"])
             self.assertEqual(
                 self.app.queue_empty_hint.cget("text_color"),

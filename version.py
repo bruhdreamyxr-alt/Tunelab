@@ -41,4 +41,4 @@
 # 2.10.1 adds smoother page transitions, prevents lazy pages from flashing
 # while they build, and improves queue/tag editing and Windows startup behavior.
 
-__version__ = "2.10.1"
+__version__ = "3.0.0"

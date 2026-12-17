@@ -154,6 +154,8 @@ if ($SkipTests) {
     # the code confirms it exists before using it.
     $linted = @(
         'main.py', 'ui.py', 'ui_widgets.py',
+        'v3_app.py', 'v3_design.py', 'v3_home.py', 'v3_queue.py',
+        'v3_library.py', 'v3_tools.py', 'v3_live.py', 'v3_updates.py',
         'downloader.py', 'download_queue.py', 'updater.py', 'tag_editor.py'
     )
     $lint = (& $Python -m pyflakes @linted 2>&1 | Where-Object {
